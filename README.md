@@ -185,6 +185,40 @@ src/
 firestore.rules               public logging, admin-only reads, portal profiles/submissions
 ```
 
+## Trial teams: PIs, coordinators and Trial Team Doctors
+
+- A **trial coordinator** names one or more Principal Investigators at sign-up (type-ahead by name,
+  email or hospital) and can add more later ("My Principal Investigators" in the portal). Each PI
+  approves, rejects or **revokes** them independently (`users/{uid}.piUids`, `requestedDoctorEmails`;
+  the older single `doctorUid` / `requestedDoctorEmail` are still read and kept for the first PI).
+- Claims, added trials and added locations carry the `teamPiUid` of the team they belong to, so
+  **everyone on that PI's team** can edit, take over, close and reopen them — including trials
+  claimed by a coordinator who has since left or been revoked.
+- A **Trial Team Doctor** can name the PIs they work with; any of those PIs can verify them (as can
+  a verified PI at the same hospital, or admin).
+- A verified PI may change their own hospital; the change is written to the audit trail.
+
+### Rolling out a release that touches `firestore.rules`
+
+1. `firebase deploy --only firestore:rules` — the app and the rules must ship together.
+2. Once, after the multi-PI release: preview, then apply the backfill —
+   `GOOGLE_APPLICATION_CREDENTIALS=key.json npx tsx scripts/migrate-teams.ts` then `… --apply`.
+   It copies old single-PI links into the list fields and stamps `teamPiUid` on older claims,
+   added trials and locations (without it, a departed coordinator's old claims can't be closed by
+   their replacement).
+3. Vercel: set the environment variable `FIREBASE_SERVICE_ACCOUNT` (the service-account key JSON)
+   so `/api/delete-login` can erase a deleted account's login immediately and the email can sign
+   up again. Without it, deletions still work and `npm run purge-deleted-accounts` finishes the job.
+
+### Passwords and analytics
+
+- Signing in to the portal or admin with `123456` or another easily guessed password forces the
+  account to choose its own password first (`src/utils/passwordPolicy.ts`), whether or not
+  `mustChangePassword` was set by `scripts/set-initial-password.ts`.
+- A browser an admin has signed in on is excluded from demand / usage analytics
+  (`src/analytics/exclude.ts`), so admin test searches don't count. Searches logged before this
+  release can't be told apart.
+
 ## Known limitations
 
 - Cancer-type, metastatic-status, and therapy-line facets are heuristic text matches, not

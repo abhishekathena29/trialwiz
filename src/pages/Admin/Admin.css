@@ -654,3 +654,47 @@
   color: var(--muted);
   margin: 2px 0 10px;
 }
+
+/* PI picker (sign-up, coordinator "my PIs", admin role changes) */
+.tw-admin .pi-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.tw-admin .pi-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid #a3e6b7;
+  background: #e3f7e9;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.tw-admin .pi-chip button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted, #7c7488);
+  padding: 2px 6px;
+}
+.tw-admin .pi-chip button:hover {
+  color: var(--red, #c0392b);
+}
+
+/* Wider admin pages: the account tables have many columns. */
+.tw-admin .wrap.admin-wide {
+  max-width: 1480px;
+}
+/* Keep the Edit button in view while a wide table scrolls sideways. */
+.tw-admin td.sticky-col,
+.tw-admin th.sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--card, #fff);
+  box-shadow: 1px 0 0 var(--line, #e9e3ee);
+}

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { siteCloseId, submittedCloseId, type CloseTarget } from '../../services/closedTrials';
 import { ROLE_LABEL, type AddedSite, type ClosedTrial, type SubmittedTrial, type TrialClaim } from '../../types';
 import { matchesSearch } from '../../utils/search';
+import { exactHospital } from '../../data/hospitals';
 import { formatTimestamp, timestampMs } from '../../utils/timestamps';
 
 type Kind = 'claim' | 'trial' | 'location';
@@ -26,6 +27,8 @@ interface Row {
   closeTarget: CloseTarget;
   /** What the Edit button opens — submitted trials and added locations only. */
   editable?: EditTarget;
+  /** Hospital-entered trial / location whose hospital isn't in the master list (likely misspelt). */
+  nonStandard?: boolean;
 }
 
 export type EditTarget = { kind: 'trial'; trial: SubmittedTrial } | { kind: 'location'; site: AddedSite };
@@ -84,6 +87,7 @@ export function ClaimedAddedSection({ claims, submitted, addedSites, closedTrial
         closeId: id,
         closeTarget: t,
         editable: { kind: 'trial', trial: t },
+        nonStandard: !exactHospital(t.facility),
       });
     }
     for (const a of addedSites) {
@@ -102,13 +106,19 @@ export function ClaimedAddedSection({ claims, submitted, addedSites, closedTrial
         closeId: id,
         closeTarget: a,
         editable: { kind: 'location', site: a },
+        nonStandard: !exactHospital(a.facility),
       });
     }
     return out.sort((x, y) => (timestampMs(y.at) ?? 0) - (timestampMs(x.at) ?? 0));
   }, [claims, submitted, addedSites, closedIds]);
 
+  const [onlyNonStandard, setOnlyNonStandard] = useState(false);
+  const nonStandardCount = rows.filter((r) => r.nonStandard).length;
   const visible = rows.filter(
-    (r) => (kind === 'all' || r.kind === kind) && matchesSearch(search, [r.nctId, r.title, r.site, r.byName, r.byDetail, r.contact]),
+    (r) =>
+      (kind === 'all' || r.kind === kind) &&
+      (!onlyNonStandard || r.nonStandard) &&
+      matchesSearch(search, [r.nctId, r.title, r.site, r.byName, r.byDetail, r.contact]),
   );
   const count = (k: Kind) => rows.filter((r) => r.kind === k).length;
 
@@ -147,6 +157,12 @@ export function ClaimedAddedSection({ claims, submitted, addedSites, closedTrial
             placeholder="Search by trial id, title, hospital, or who claimed / added it…"
             aria-label="Search claimed and added trials"
           />
+          {nonStandardCount > 0 && (
+            <label className="checkbox-label" style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>
+              <input type="checkbox" checked={onlyNonStandard} onChange={(e) => setOnlyNonStandard(e.target.checked)} />
+              <span>⚠ Non-standard hospital names ({nonStandardCount})</span>
+            </label>
+          )}
           <select className="claim-select" value={kind} onChange={(e) => setKind(e.target.value as 'all' | Kind)} aria-label="Filter by type">
             <option value="all">All types ({rows.length})</option>
             <option value="claim">Claimed ({count('claim')})</option>
@@ -182,7 +198,14 @@ export function ClaimedAddedSection({ claims, submitted, addedSites, closedTrial
                       <b>{r.nctId}</b>
                       {r.title && <div className="sup">{r.title}</div>}
                     </td>
-                    <td>{r.site || '—'}</td>
+                    <td>
+                      {r.site || '—'}
+                      {r.nonStandard && (
+                        <div className="sup" style={{ color: '#9a6b00' }} title="Not in the master hospital list — check the spelling and pick the standard name with Edit">
+                          ⚠ hospital name not in master list
+                        </div>
+                      )}
+                    </td>
                     <td>
                       {r.byName}
                       <div className="sup">{r.byDetail}</div>

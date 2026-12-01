@@ -1,8 +1,10 @@
 import { createUserWithEmailAndPassword, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { flagMustChange, isWeakPassword } from '../../utils/passwordPolicy';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { logUsage } from '../../analytics/usageLog';
+import { markAnalyticsExcluded } from '../../analytics/exclude';
 import { deletedAccountState } from '../../services/accountDeletion';
 import { SpecializationOptions } from '../../components/SpecializationOptions';
 import { auth, db, firebaseConfigured } from '../../firebase';
@@ -12,10 +14,11 @@ import {
   createCoordinatorProfile,
   createDoctorProfile,
   createPublicProfile,
-  findDoctorByEmail,
   recordSignIn,
   saveUserPhones,
 } from '../../services/profiles';
+import { PiPicker } from '../../components/PiPicker';
+import { loadVerifiedPis } from '../../services/verifiedPis';
 import type { UserCredential } from 'firebase/auth';
 import type { UserProfile } from '../../types';
 import { friendlyAuthError } from '../../utils/authErrors';
@@ -40,14 +43,21 @@ const ROLES: Array<{ key: LoginRole; label: string; hint: string }> = [
   {
     key: 'coordinator',
     label: 'Trial Coordinator',
-    hint: "Works under a Principal Investigator — your PI approves your account before you can manage trials.",
+    hint: 'Works under one or more Principal Investigators — each PI approves you before you can manage their trials.',
   },
   {
     key: 'trialDoctor',
     label: 'Trial Team Doctor',
-    hint: 'A doctor on a hospital trial team. Same features as a Principal Investigator — claim and close trials, publish contacts, approve coordinators. Verified by TrialWiz admin.',
+    hint: 'A doctor on a hospital trial team, working with one or more Principal Investigators. Same features as a PI — claim and close trials, publish contacts. Verified by the PI(s) you name, a verified PI at your hospital, or TrialWiz admin.',
   },
 ];
+
+/** "a***@gmail.com" — enough to recognise your own address without showing it to everyone. */
+function maskEmail(email: string): string {
+  const [user, domain] = email.split('@');
+  if (!domain) return email;
+  return `${user.slice(0, 2)}${'•'.repeat(Math.max(1, Math.min(6, user.length - 2)))}@${domain}`;
+}
 
 /**
  * May this existing login sign up again? Yes when it has no profile (an earlier sign-up that never
@@ -72,7 +82,10 @@ function isLoginRole(v: string | null): v is LoginRole {
 async function destinationFor(user: User): Promise<string> {
   if (!db) return '/';
   try {
-    if ((await getDoc(doc(db, 'admins', user.uid))).exists()) return '/admin';
+    if ((await getDoc(doc(db, 'admins', user.uid))).exists()) {
+      markAnalyticsExcluded(); // admin's own searches never count in the analytics
+      return '/admin';
+    }
   } catch {
     // Not readable / not an admin — fall through.
   }
@@ -108,10 +121,10 @@ export function LoginPage() {
   const [facility, setFacility] = useState('');
   const [city, setCity] = useState('');
   const [state, setStateField] = useState('');
-  const [doctorEmail, setDoctorEmail] = useState('');
-  const [matchedDoctor, setMatchedDoctor] = useState<UserProfile | null>(null);
-  const [searchingDoctor, setSearchingDoctor] = useState(false);
-  const [doctorSearchAttempted, setDoctorSearchAttempted] = useState(false);
+  /** Coordinators (required) and Trial Team Doctors (optional): the PIs they work under. */
+  const [pickedPis, setPickedPis] = useState<UserProfile[]>([]);
+  /** PI sign-up: existing accounts under the name being typed (most PIs were pre-registered). */
+  const [nameMatches, setNameMatches] = useState<UserProfile[]>([]);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -139,41 +152,40 @@ export function LoginPage() {
   const isProvider = isPiLike || isTeam;
   const twoPhones = role === 'pi' || role === 'doctor' || role === 'trialDoctor';
 
-  // Team-member sign-up: look up the named PI and pre-fill their hospital.
+  // Coordinators work at their (first) PI's hospital — pre-fill it.
+  const firstPi = pickedPis[0];
   useEffect(() => {
-    const clean = doctorEmail.trim().toLowerCase();
-    if (!isTeam || mode !== 'signup' || !clean.includes('@') || !clean.includes('.')) {
-      void Promise.resolve().then(() => {
-        setMatchedDoctor(null);
-        setDoctorSearchAttempted(false);
-        setSearchingDoctor(false);
-      });
+    if (!isTeam || !firstPi) return;
+    void Promise.resolve().then(() => {
+      setFacility(firstPi.facility || '');
+      setCity(firstPi.city || '');
+      setStateField(firstPi.state || '');
+    });
+  }, [isTeam, firstPi]);
+
+  // PI / Trial Team Doctor sign-up: "is this you?" — most PIs already have an account created from
+  // the trial registries, and a second account means a merge later.
+  useEffect(() => {
+    const q = name.toLowerCase().replace(/\bdr\.?\s*/g, '').trim();
+    if (!isPiLike || mode !== 'signup' || q.length < 4) {
+      void Promise.resolve().then(() => setNameMatches([]));
       return;
     }
     let cancelled = false;
-    void Promise.resolve().then(() => !cancelled && setSearchingDoctor(true));
-    const timer = setTimeout(async () => {
-      try {
-        const found = await findDoctorByEmail(clean);
-        if (cancelled) return;
-        setMatchedDoctor(found && found.status === 'approved' ? found : null);
-        setDoctorSearchAttempted(true);
-        if (found) {
-          setFacility(found.facility || '');
-          setCity(found.city || '');
-          setStateField(found.state || '');
-        }
-      } catch (e) {
-        console.warn('[TrialWiz] Doctor lookup error:', e);
-      } finally {
-        if (!cancelled) setSearchingDoctor(false);
-      }
-    }, 400);
+    const t = setTimeout(() => {
+      loadVerifiedPis()
+        .then((pis) => {
+          if (cancelled) return;
+          const words = q.split(/\s+/).filter((w) => w.length >= 2);
+          setNameMatches(pis.filter((p) => words.every((w) => p.name.toLowerCase().includes(w))).slice(0, 4));
+        })
+        .catch(() => !cancelled && setNameMatches([]));
+    }, 350);
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      clearTimeout(t);
     };
-  }, [doctorEmail, isTeam, mode]);
+  }, [name, isPiLike, mode]);
 
   if (!firebaseConfigured || !auth) {
     return (
@@ -219,7 +231,7 @@ export function LoginPage() {
     role === 'individual' || role === 'doctor'
       ? true
       : name.trim().length > 0 &&
-        (isPiLike ? facility.trim().length > 0 : doctorEmail.trim().length > 0 && matchedDoctor !== null);
+        (isPiLike ? facility.trim().length > 0 : pickedPis.length > 0);
   const canSubmit =
     !busy &&
     email.trim().length > 0 &&
@@ -273,17 +285,17 @@ export function LoginPage() {
             phones,
             specialization,
             role === 'trialDoctor' ? 'trialDoctor' : 'pi',
+            role === 'trialDoctor' ? pickedPis.map((p) => ({ email: p.email, name: p.name })) : [],
           );
-        } else if (isTeam && matchedDoctor) {
+        } else if (isTeam && firstPi) {
           await createCoordinatorProfile(
             signedIn.uid,
             email.trim(),
             name.trim(),
-            matchedDoctor.email,
-            matchedDoctor.facility || facility.trim(),
-            matchedDoctor.city || city.trim(),
-            matchedDoctor.state || state.trim(),
-            matchedDoctor.name,
+            pickedPis.map((p) => ({ email: p.email, name: p.name })),
+            firstPi.facility || facility.trim(),
+            firstPi.city || city.trim(),
+            firstPi.state || state.trim(),
             phones,
           );
         } else {
@@ -314,6 +326,16 @@ export function LoginPage() {
         const dest = await destinationFor(signedIn);
         // Backfills a basic profile only for public accounts that predate profile records.
         await recordSignIn(signedIn, dest === '/' ? 'user' : dest === '/admin' ? 'admin' : undefined);
+        // Signed in with the shared starting password (123456) or another guessable one: they must
+        // pick their own before using the portal or admin. Works even if the account's flag was
+        // never set or was cleared.
+        if (isWeakPassword(password, email) && dest !== '/') {
+          flagMustChange(signedIn.uid);
+          if (db) await updateDoc(doc(db, USERS_COLLECTION, signedIn.uid), { mustChangePassword: true }).catch(() => {});
+        } else if (db) {
+          // A strong password (e.g. set through a reset-email link) satisfies a pending "must change".
+          await updateDoc(doc(db, USERS_COLLECTION, signedIn.uid), { mustChangePassword: false }).catch(() => {});
+        }
         logUsage('signin', 'email');
         navigate(dest, { replace: true });
         return;
@@ -385,7 +407,34 @@ export function LoginPage() {
                   onChange={(e) => setName(e.target.value)}
                   placeholder={twoPhones ? 'Dr. Firstname Lastname' : 'Firstname Lastname'}
                   required={isProvider}
+                  autoComplete="name"
                 />
+                {isPiLike && nameMatches.length > 0 && (
+                  <div className="note" style={{ margin: '6px 0 4px' }}>
+                    <b>Already have an account?</b> TrialWiz has pre-registered Principal Investigators from the trial
+                    registries. If one of these is you, log in with that email instead of creating a second account
+                    (forgot the password? use “Forgot password” on the log-in screen):
+                    <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                      {nameMatches.map((p) => (
+                        <li key={p.uid}>
+                          <b>{p.name}</b>
+                          {p.facility ? ` · ${p.facility}` : ''} · {maskEmail(p.email)}{' '}
+                          <button
+                            type="button"
+                            className="linkbtn"
+                            onClick={() => {
+                              setMode('signin');
+                              setEmail(p.email);
+                              setErr('');
+                            }}
+                          >
+                            Log in as this account
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </>
             )}
 
@@ -419,36 +468,31 @@ export function LoginPage() {
 
             {mode === 'signup' && isTeam && (
               <>
-                <label htmlFor="ldocemail">
-                  Your Principal Investigator's email <span className="req">*</span>
+                <label htmlFor="lpis">
+                  Your Principal Investigator(s) <span className="req">*</span>
                 </label>
                 <span className="field-hint">
-                  Your PI must already have a verified TrialWiz account — they approve you, and the approval is recorded.
+                  Start typing your consultant’s name, email or hospital. Work with more than one? Add each of them — every
+                  PI approves you separately, and you can manage all their trials.
                 </span>
-                <input
-                  id="ldocemail"
-                  type="email"
-                  value={doctorEmail}
-                  onChange={(e) => setDoctorEmail(e.target.value)}
-                  placeholder="pi@hospital.org"
-                  required
-                />
-                {searchingDoctor && <div className="sup lookup-note">Looking up Principal Investigator…</div>}
-                {matchedDoctor && (
-                  <div className="pi-match">
-                    <b>✓ {matchedDoctor.name}</b>
-                    <span>
-                      {matchedDoctor.facility || 'Hospital on record'}
-                      {matchedDoctor.city && ` · ${matchedDoctor.city}`}
-                    </span>
-                  </div>
+                <PiPicker id="lpis" value={pickedPis} onChange={setPickedPis} />
+                {firstPi && (
+                  <span className="field-hint">
+                    Your hospital is taken from {firstPi.name}: <b>{firstPi.facility || 'not set'}</b>
+                    {firstPi.city ? `, ${firstPi.city}` : ''}.
+                  </span>
                 )}
-                {!searchingDoctor && doctorSearchAttempted && !matchedDoctor && (
-                  <div className="login-err">
-                    No verified Principal Investigator found with <b>{doctorEmail}</b>. Ask your PI to sign in first (or
-                    contact TrialWiz admin).
-                  </div>
-                )}
+              </>
+            )}
+
+            {mode === 'signup' && role === 'trialDoctor' && (
+              <>
+                <label htmlFor="ltdpis">Principal Investigator(s) you work with</label>
+                <span className="field-hint">
+                  Optional — the PIs you name can verify you and you’ll see their trials. Leave blank to be verified by a PI
+                  at your hospital or TrialWiz admin.
+                </span>
+                <PiPicker id="ltdpis" value={pickedPis} onChange={setPickedPis} />
               </>
             )}
 

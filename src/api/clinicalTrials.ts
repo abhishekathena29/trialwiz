@@ -1,5 +1,6 @@
 import { classifyCancerType } from '../data/cancerTaxonomy';
 import type { LineOfTherapy, TrialSite } from '../types';
+import { normalizeStudySites } from '../utils/siteNormalize';
 
 const CTG_BASE = 'https://clinicaltrials.gov/api/v2/studies';
 const PAGE_SIZE = 100;
@@ -161,7 +162,8 @@ export async function fetchIndiaCancerTrials(): Promise<TrialSite[]> {
       throw new Error(`ClinicalTrials.gov API error: ${res.status} ${res.statusText}`);
     }
     const data: RawResponse = await res.json();
-    for (const study of data.studies) rows.push(...flattenStudy(study));
+    // One hospital name/city per centre, no CRO/placeholder rows or US call-centre numbers.
+    for (const study of data.studies) rows.push(...normalizeStudySites(flattenStudy(study), { source: 'ctgov' }));
 
     pageToken = data.nextPageToken;
     pages += 1;

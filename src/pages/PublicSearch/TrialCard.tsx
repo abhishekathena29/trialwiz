@@ -6,6 +6,8 @@ import { daysSince, telHref } from '../../utils/format';
 import { printTrial } from '../../utils/printTrial';
 import { HeartIcon } from './icons';
 import { CallSiteButton } from '../../components/CallSiteButton';
+import { Link } from 'react-router-dom';
+import { useViewer } from './viewerContext';
 
 const STALE_AFTER_DAYS = 30;
 
@@ -34,7 +36,7 @@ const LINE_LABEL: Record<string, string> = {
 
 function SiteBlock({ site, nctId }: { site: TrialLocation; nctId: string }) {
   const { getClaim } = useTrialClaims();
-  const claim = getClaim(nctId, site.facility);
+  const claim = getClaim(nctId, site.facility, site.city);
   const phone = claim?.contactPhone || site.contactPhone;
   const email = claim?.contactEmail || site.contactEmail;
   const name = claim?.contactName || site.contactName;
@@ -84,13 +86,14 @@ interface Props {
 
 export function TrialCard({ trial, onOpenDetail, isFavorite, onToggleFavorite }: Props) {
   const { getClaim } = useTrialClaims();
+  const { canClaim } = useViewer();
   const [showAllSites, setShowAllSites] = useState(false);
   const days = daysSince(trial.lastUpdatePostDate);
   const stale = days != null && days > STALE_AFTER_DAYS;
   const fresh = days == null ? 'confirmation date unknown' : `registry record updated ${days} day${days === 1 ? '' : 's'} ago`;
   const setLabel = LINE_LABEL[trial.lineOfTherapy] ?? '';
   const primary = trial.sites[0];
-  const primaryClaim = primary ? getClaim(trial.nctId, primary.facility) : undefined;
+  const primaryClaim = primary ? getClaim(trial.nctId, primary.facility, primary.city) : undefined;
   const primaryPhone = primaryClaim?.contactPhone || primary?.contactPhone;
   const primaryEmail = primaryClaim?.contactEmail || primary?.contactEmail;
   const primaryName = primaryClaim?.contactName || primary?.contactName;
@@ -101,9 +104,22 @@ export function TrialCard({ trial, onOpenDetail, isFavorite, onToggleFavorite }:
   // Saved-trial snapshots and pre-CTRI cached rows carry no registryUrl; NCT ids are derivable.
   const registryUrl = trial.registryUrl ?? (/^NCT\d/.test(trial.nctId) ? `https://clinicaltrials.gov/study/${trial.nctId}` : undefined);
   const isRegistryTrial = Boolean(registryUrl);
+  const hospitalSubmitted = trial.nctId.startsWith('TW-');
+  // Claimed at any of its sites — not only the one listed first (sites are sorted by distance).
+  const claimedSites = trial.sites.filter((s) => getClaim(trial.nctId, s.facility, s.city));
+  const claimed = claimedSites.length > 0;
 
   return (
-    <div id={`trial-${trial.key}`} className={`trial${stale ? ' stale' : ''}`}>
+    <div id={`trial-${trial.key}`} className={`trial${stale ? ' stale' : ''}${claimed || hospitalSubmitted ? ' claimed' : ''}`}>
+      {(claimed || hospitalSubmitted) && (
+        <div className="claimed-strip">
+          {hospitalSubmitted
+            ? '✓ Added by the hospital’s trial team'
+            : `✓ Claimed by the site’s trial team${
+                trial.sites.length > 1 ? ` · ${claimedSites.length} of ${trial.sites.length} sites` : ''
+              } — contact details verified`}
+        </div>
+      )}
       <div className="topcluster">
         {onToggleFavorite && (
           <button
@@ -221,6 +237,15 @@ export function TrialCard({ trial, onOpenDetail, isFavorite, onToggleFavorite }:
           >
             Full details
           </span>
+        )}
+        {canClaim && (
+          <Link
+            className="btn claimbtn"
+            to={`/portal?claim=${encodeURIComponent(trial.nctId)}`}
+            title="Claim this trial at your site — opens the claim form in your dashboard"
+          >
+            🛡️ {claimedSites.length === trial.sites.length && claimed ? 'Manage claim' : 'Claim'}
+          </Link>
         )}
       </div>
     </div>

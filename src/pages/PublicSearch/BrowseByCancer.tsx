@@ -1,4 +1,4 @@
-import { CANCERS, groupOf, SOLID_SYSTEMS, SYS } from '../../data/cancerTaxonomy';
+import { CANCERS, groupOf, groupsOf, SOLID_SYSTEMS, SYS } from '../../data/cancerTaxonomy';
 import type { TrialSite } from '../../types';
 import { countUniqueTrials, tallyByCancerType } from '../../utils/trialStats';
 
@@ -34,9 +34,9 @@ function Tiles({ list, onOpen }: { list: [string, number][]; onOpen: (c: string)
 
 export function BrowseByCancer({ rows, group, system, onGroupChange, onSystemChange, onOpenCancer }: Props) {
   const t = tallyByCancerType(rows);
-  const solidN = countUniqueTrials(rows.filter((r) => groupOf(r.cancerType, r.cancerCategory) === 'solid'));
-  const bloodN = countUniqueTrials(rows.filter((r) => groupOf(r.cancerType, r.cancerCategory) === 'blood'));
-  const pediatricN = countUniqueTrials(rows.filter((r) => groupOf(r.cancerType, r.cancerCategory) === 'pediatric'));
+  const solidN = countUniqueTrials(rows.filter((r) => groupsOf(r).includes('solid')));
+  const bloodN = countUniqueTrials(rows.filter((r) => groupsOf(r).includes('blood')));
+  const pediatricN = countUniqueTrials(rows.filter((r) => groupsOf(r).includes('pediatric')));
 
   return (
     <div>

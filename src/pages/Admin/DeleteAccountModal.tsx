@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { deleteAccountByAdmin, loadDeletionPlan, type DeletionPlan } from '../../services/accountDeletion';
+import { deleteAccountByAdmin, loadDeletionPlan, purgeDeletedLogin, type DeletionPlan } from '../../services/accountDeletion';
 import type { AuditActor } from '../../services/audit';
 import { accountLabel, type UserProfile } from '../../types';
 import './Admin.css';
@@ -32,7 +32,7 @@ export function DeleteAccountModal({ admin, account, approvedPis, onClose, onDel
   const [coordAction, setCoordAction] = useState<'move' | 'pending'>(suggested ? 'move' : 'pending');
   const [dataAction, setDataAction] = useState<'transfer' | 'delete'>(suggested ? 'transfer' : 'delete');
   const [reason, setReason] = useState('');
-  const [allowReuse, setAllowReuse] = useState(false);
+  const [allowReuse, setAllowReuse] = useState(true);
   const [confirmText, setConfirmText] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -68,7 +68,17 @@ export function DeleteAccountModal({ admin, account, approvedPis, onClose, onDel
         reason,
         allowReuse,
       });
-      onDeleted(`Deleted ${account.name} <${account.email}> — ${summary}.`);
+      // Free the email straight away (server function) so they can sign up again without waiting
+      // for the purge script.
+      const freed = allowReuse ? await purgeDeletedLogin(account.uid) : false;
+      onDeleted(
+        `Deleted ${account.name} <${account.email}> — ${summary}.` +
+          (allowReuse
+            ? freed
+              ? ` ${account.email} can sign up again right away.`
+              : ` ${account.email} can sign up again with its old password (or after a password reset); its login is erased the next time the purge runs.`
+            : ` ${account.email} stays blocked.`),
+      );
       onClose();
     } catch (e) {
       console.error('[TrialWiz] delete account error:', e);
@@ -184,8 +194,9 @@ export function DeleteAccountModal({ admin, account, approvedPis, onClose, onDel
             <label className="checkbox-label" style={{ fontSize: 12.5, margin: '4px 0 12px' }}>
               <input type="checkbox" checked={allowReuse} onChange={(e) => setAllowReuse(e.target.checked)} />
               <span>
-                Let <b>{account.email}</b> sign up again — e.g. they registered as the wrong kind of account. Leave
-                unticked to keep this email blocked.
+                Let <b>{account.email}</b> sign up again — e.g. they registered as the wrong kind of account, or left
+                and may come back. Their login is erased immediately so the email is free. Untick to keep this email
+                blocked (spam, misuse).
               </span>
             </label>
 

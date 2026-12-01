@@ -2,6 +2,7 @@ import { collection, deleteDoc, doc, onSnapshot, query, serverTimestamp, setDoc 
 import { db } from '../firebase';
 import type { ClosedTrial, TrialClaim, UserProfile } from '../types';
 import { writeAudit } from './audit';
+import { sameSite } from '../utils/siteNormalize';
 
 export const CLOSED_TRIALS_COLLECTION = 'closedTrials';
 
@@ -25,6 +26,8 @@ export interface CloseTarget {
   hospitalName?: string;
   briefTitle?: string;
   cancerType?: string;
+  /** The PI whose team the site belongs to — lets everyone on that team reopen it. */
+  teamPiUid?: string;
 }
 
 export interface CloseActor {
@@ -54,6 +57,7 @@ export function submittedCloseId(nctId: string): string {
  *  - an admin, any site (doc id: the claim id, or `siteCloseId`);
  *  - an approved Principal Investigator, a claimed site — their own claim, one at their hospital,
  *    or one by a coordinator they approved (doc id: the claim id);
+ *  - anyone on the claiming PI's team — including a coordinator replacing one who left;
  *  - whoever submitted a TW- trial, or their PI's team (doc id: `submittedCloseId`).
  * The closure goes to the `closedTrials` repository and the audit trail; every catalogue row
  * matching it disappears from the active lists (public finder, portal, admin catalogue).
@@ -70,6 +74,7 @@ export async function closeTrialSite(id: string, target: CloseTarget, actor: Clo
     hospitalName: target.hospitalName ?? '',
     briefTitle: target.briefTitle ?? '',
     cancerType: target.cancerType ?? '',
+    ...(target.teamPiUid ? { teamPiUid: target.teamPiUid } : {}),
     reason: reason.trim().slice(0, 500),
     closedByUid: actor.uid,
     closedByName: actor.name,
@@ -82,12 +87,13 @@ export async function closeTrialSite(id: string, target: CloseTarget, actor: Clo
   );
 }
 
-/** A PI closing a claimed site — the repository doc is keyed by the claim id. */
-export async function closeTrial(claim: TrialClaim, pi: UserProfile, reason: string): Promise<void> {
-  await closeTrialSite(claim.id, claim, { uid: pi.uid, name: pi.name, email: pi.email }, reason);
+/** A PI or team member closing a claimed site — the repository doc is keyed by the claim id. */
+export async function closeTrial(claim: TrialClaim, by: UserProfile, reason: string): Promise<void> {
+  await closeTrialSite(claim.id, claim, { uid: by.uid, name: by.name, email: by.email }, reason);
 }
 
-/** Puts a closed site back into the active lists. Whoever closed it, or an admin, may do this. */
+/** Puts a closed site back into the active lists. Whoever closed it, anyone on the site's team, or
+ * an admin, may do this. */
 export async function reopenTrial(
   closed: ClosedTrial,
   actor: { uid: string; email: string; name?: string },
@@ -125,7 +131,8 @@ export function isSiteClosed(
   return closed.some(
     (c) =>
       c.nctId === nctId &&
-      norm(c.facility) === norm(site.facility) &&
-      (!c.city || !site.city || norm(c.city) === norm(site.city)),
+      ((norm(c.facility) === norm(site.facility) && (!c.city || !site.city || norm(c.city) === norm(site.city))) ||
+        // closed under the registry's old spelling of the site (before clean-up)
+        sameSite(c, site)),
   );
 }

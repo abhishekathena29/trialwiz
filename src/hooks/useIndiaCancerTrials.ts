@@ -3,7 +3,8 @@ import { fetchIndiaCancerTrials } from '../api/clinicalTrials';
 import { fetchRegistryTrials } from '../services/registryTrials';
 import type { TrialSite } from '../types';
 
-const CACHE_KEY = 'trialwiz_india_cancer_trials_v2';
+// v3: rows are now site-normalised (canonical hospital names/cities) — drop older cached rows.
+const CACHE_KEY = 'trialwiz_india_cancer_trials_v3';
 const TTL_MS = 6 * 60 * 60 * 1000; // 6 hours — mirrors the "refreshes nightly" sync model, without needing a server
 
 /** Registry trials (ClinicalTrials.gov + CTRI) as synced into Firestore. If the sync hasn't
@@ -35,6 +36,7 @@ function readCache(): Cache | null {
 
 function writeCache(rows: TrialSite[]) {
   try {
+    localStorage.removeItem('trialwiz_india_cancer_trials_v2'); // superseded, can be ~MBs
     localStorage.setItem(CACHE_KEY, JSON.stringify({ fetchedAt: Date.now(), rows }));
   } catch {
     // localStorage unavailable (private mode, quota) — non-fatal, just skip caching

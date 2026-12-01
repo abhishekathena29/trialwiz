@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { makeClaimId, subscribeAllClaims } from '../services/trialClaims';
 import type { TrialClaim } from '../types';
+import { sameSite } from '../utils/siteNormalize';
 
 let cachedClaims: TrialClaim[] = [];
 const listeners = new Set<(claims: TrialClaim[]) => void>();
@@ -22,7 +23,7 @@ export function useTrialClaims() {
     };
   }, []);
 
-  function getClaim(nctId: string, facility?: string): TrialClaim | undefined {
+  function getClaim(nctId: string, facility?: string, city?: string): TrialClaim | undefined {
     if (!facility) {
       return claims.find((c) => c.nctId === nctId);
     }
@@ -34,7 +35,9 @@ export function useTrialClaims() {
         (c.nctId === nctId &&
           (c.facility.toLowerCase().trim() === facLower ||
             c.facility.toLowerCase().includes(facLower) ||
-            facLower.includes(c.facility.toLowerCase()))),
+            facLower.includes(c.facility.toLowerCase()) ||
+            // claimed under the registry's old spelling of the site (before clean-up)
+            sameSite(c, { facility, city }))),
     );
   }
 

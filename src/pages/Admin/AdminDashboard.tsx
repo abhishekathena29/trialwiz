@@ -59,6 +59,8 @@ import { subscribeAllSubmittedTrials } from '../../services/trialSubmissions';
 import type { AddedSite, SubmittedTrial } from '../../types';
 import { IndividualsSection } from './IndividualsSection';
 import { MergeAccountsModal } from './MergeAccountsModal';
+import { markAnalyticsExcluded } from '../../analytics/exclude';
+import { approvedPiUids, requestedPiEmails, requestedPiNames } from '../../utils/team';
 import { dismissMergeRequest, subscribeMergeRequests } from '../../services/accountMerge';
 import type { MergeRequest } from '../../types';
 
@@ -258,7 +260,7 @@ export function AdminDashboard({ user }: { user: User }) {
   type DemandDrill = 'searches' | 'cities' | 'unmet' | 'cancers';
   const [demandDrill, setDemandDrill] = useState<DemandDrill | null>(null);
   const toggleDemandDrill = (d: DemandDrill) => setDemandDrill((cur) => (cur === d ? null : d));
-  type AccountsDrill = 'hospitals' | 'claims';
+  type AccountsDrill = 'hospitals' | 'claims' | 'cities';
   const [accountsDrill, setAccountsDrill] = useState<AccountsDrill | null>(null);
   const toggleAccountsDrill = (d: AccountsDrill) => setAccountsDrill((cur) => (cur === d ? null : d));
   const peopleTabsRef = useRef<HTMLDivElement | null>(null);
@@ -273,6 +275,8 @@ export function AdminDashboard({ user }: { user: User }) {
   const contactedCell = (uid: string) => <ContactedCell uid={uid} mark={contactMarks.get(uid)} adminEmail={user.email ?? ''} />;
   const rowCls = (uid: string) => (contactMarks.get(uid)?.contacted ? 'row-contacted' : undefined);
   const closedTrials = useClosedTrials();
+  // This browser belongs to an admin: keep its public-site searches out of the analytics.
+  useEffect(() => markAnalyticsExcluded(), []);
   const adminActor = useMemo(() => ({ uid: user.uid, email: user.email ?? '', name: 'TrialWiz admin' }), [user]);
 
   useEffect(() => subscribeAllUsers(setAllUsers), []);
@@ -381,6 +385,32 @@ export function AdminDashboard({ user }: { user: User }) {
   const approvedDoctors = useMemo(() => doctors.filter((d) => d.status === 'approved'), [doctors]);
   const rejectedDoctors = useMemo(() => doctors.filter((d) => d.status === 'rejected'), [doctors]);
 
+  const pendingCoordinatorCount = useMemo(
+    () => coordinators.filter((c) => c.status === 'pending' || requestedPiEmails(c).length > approvedPiUids(c).length + (c.rejectedPiUids?.length ?? 0)).length,
+    [coordinators],
+  );
+
+  /** Accounts by the city on their profile, with recent sign-ins — "where are our users". */
+  const accountCities = useMemo(() => {
+    const since = periodStartMs ?? 0;
+    const byCity = new Map<string, { city: string; people: UserProfile[]; recent: number; lastLogin: unknown; lastMs: number }>();
+    for (const u of allUsers) {
+      if (u.role === 'admin') continue;
+      const city = (u.city ?? '').trim() || 'Not given';
+      const key = city.toLowerCase();
+      const row = byCity.get(key) ?? { city, people: [], recent: 0, lastLogin: null, lastMs: 0 };
+      row.people.push(u);
+      const ms = timestampMs(u.lastLoginAt) ?? 0;
+      if (ms >= since && ms > 0) row.recent++;
+      if (ms > row.lastMs) {
+        row.lastMs = ms;
+        row.lastLogin = u.lastLoginAt;
+      }
+      byCity.set(key, row);
+    }
+    return [...byCity.values()].sort((a, b) => Number(a.city === 'Not given') - Number(b.city === 'Not given') || b.people.length - a.people.length);
+  }, [allUsers, periodStartMs]);
+
   const distinctHospitals = useMemo(() => {
     const set = new Set<string>();
     for (const d of approvedDoctors) {
@@ -475,7 +505,7 @@ export function AdminDashboard({ user }: { user: User }) {
                   <tr>
                     <th>Contacted</th>
                     <th>Name</th>
-                    <th>Principal Investigator</th>
+                    <th>Principal Investigator(s)</th>
                     <th>Hospital</th>
                     <th>Email</th>
                     <th>Phone</th>
@@ -494,7 +524,12 @@ export function AdminDashboard({ user }: { user: User }) {
                           <b>{c.name}</b>
                           {c.specialization && <div className="sup">{c.specialization}</div>}
                         </td>
-                        <td>{c.requestedDoctorName || c.requestedDoctorEmail || '—'}</td>
+                        <td>
+                          {requestedPiNames(c) || '—'}
+                          {approvedPiUids(c).length > 0 && requestedPiEmails(c).length > 1 && (
+                            <div className="sup">approved by {approvedPiUids(c).length} of {requestedPiEmails(c).length}</div>
+                          )}
+                        </td>
                         <td>{c.facility || '—'}</td>
                         <td>{c.email}</td>
                         <td>{phoneOf(c.uid)}</td>
@@ -506,7 +541,7 @@ export function AdminDashboard({ user }: { user: User }) {
                             <>
                               {decision.decidedByRole === 'admin' ? 'TrialWiz admin' : decision.decidedByName}
                               <div className="sup">
-                                {decision.decision} · {formatTimestamp(decision.decidedAt)}
+                                {decision.decision === 'revoked' ? 'access revoked' : decision.decision} · {formatTimestamp(decision.decidedAt)}
                               </div>
                             </>
                           ) : c.status === 'approved' ? (
@@ -585,11 +620,14 @@ export function AdminDashboard({ user }: { user: User }) {
       submittedTrials: countUniqueTrials(submittedRows),
       byCancer: Object.entries(tallyByCancerType(catalogueRows)).sort((a, b) => b[1] - a[1]),
       byCentre: centres.slice(0, 10),
+      centres,
       centreCount: centres.length,
     };
   }, [catalogueRows]);
 
   const [closeSearch, setCloseSearch] = useState('');
+  const [centresOpen, setCentresOpen] = useState(false);
+  const [centreSearch, setCentreSearch] = useState('');
   const { closeMatches, closeMatchesTotal } = useMemo(() => {
     const q = closeSearch.trim().toLowerCase();
     if (q.length < 3) return { closeMatches: [], closeMatchesTotal: 0 };
@@ -657,7 +695,7 @@ export function AdminDashboard({ user }: { user: User }) {
         }
       />
 
-      <div className="wrap">
+      <div className="wrap admin-wide">
         {error && (
           <div className="note" style={{ borderStyle: 'solid', background: 'var(--red-w)', color: 'var(--red)' }}>
             {error}
@@ -815,6 +853,47 @@ export function AdminDashboard({ user }: { user: User }) {
                     </div>
                   </DrillPanel>
                 )}
+
+                <div className="card full">
+                  <h2>
+                    Zero-result searches ({records ? records.filter((r) => r.resultCount === 0).length : 0}) — unmet demand
+                  </h2>
+                  <p className="sup" style={{ margin: '0 0 10px' }}>
+                    What people searched for and found no trial — newest first. Your own searches as admin are not counted.
+                  </p>
+                  {records && records.some((r) => r.resultCount === 0) ? (
+                    <div className="tablewrap" style={{ maxHeight: 360, overflowY: 'auto' }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>When</th>
+                            <th>Searched for</th>
+                            <th>Location</th>
+                            <th>Setting / spread</th>
+                            <th>Biomarker</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {records
+                            .filter((r) => r.resultCount === 0)
+                            .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+                            .slice(0, 50)
+                            .map((r) => (
+                              <tr key={r.id}>
+                                <td>{r.createdAt.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</td>
+                                <td><b>{r.cond}</b></td>
+                                <td>{whereLabel(r.where)}</td>
+                                <td>{[r.line, r.met].filter((x) => x && x !== 'any').join(' · ') || '—'}</td>
+                                <td>{r.bio || '—'}</td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="sup">No zero-result searches in this period.</div>
+                  )}
+                </div>
 
                 <div className="cols">
                   <div className="card">
@@ -975,15 +1054,55 @@ export function AdminDashboard({ user }: { user: User }) {
                     <div className="n">{catalogue.totalTrials}</div>
                     <div className="l">Total recruiting trials</div>
                   </div>
-                  <div className="kpi">
+                  <KpiButton active={centresOpen} onClick={() => setCentresOpen((v) => !v)}>
                     <div className="n">{catalogue.centreCount}</div>
                     <div className="l">Distinct centres</div>
-                  </div>
+                  </KpiButton>
                   <div className="kpi">
                     <div className="n">{catalogue.submittedTrials}</div>
                     <div className="l">Coordinator-submitted</div>
                   </div>
                 </div>
+                {centresOpen && (
+                  <DrillPanel
+                    title={`Every trial site (${catalogue.centres.length} centres)`}
+                    note="Named hospitals by number of recruiting trials. Search by name or city; sponsor-masked sites are left out."
+                    onClose={() => setCentresOpen(false)}
+                  >
+                    <div className="admin-search-row">
+                      <input
+                        type="search"
+                        className="claim-input"
+                        value={centreSearch}
+                        onChange={(e) => setCentreSearch(e.target.value)}
+                        placeholder="Filter centres by name or city…"
+                        aria-label="Filter centres"
+                      />
+                    </div>
+                    <div className="tablewrap" style={{ maxHeight: 480, overflowY: 'auto' }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Centre</th>
+                            <th>City</th>
+                            <th>Trials</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {catalogue.centres
+                            .filter((c) => matchesSearch(centreSearch, [c.facility, c.city]))
+                            .map((c) => (
+                              <tr key={c.key}>
+                                <td><b>{c.facility}</b></td>
+                                <td>{c.city || '—'}</td>
+                                <td>{c.count}</td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </DrillPanel>
+                )}
                 <div className="cols">
                   <div className="card">
                     <h2>Trials by cancer type</h2>
@@ -1177,6 +1296,11 @@ export function AdminDashboard({ user }: { user: User }) {
                 <div className="l">Pending PI Approvals</div>
                 <div className="d">{pendingDoctors.length > 0 ? 'Action required' : 'All clear'}</div>
               </KpiButton>
+              <KpiButton onClick={() => goPeopleTab('coordinators')}>
+                <div className={`n ${pendingCoordinatorCount > 0 ? 'warn' : ''}`}>{pendingCoordinatorCount}</div>
+                <div className="l">Coordinators awaiting their PI</div>
+                <div className="d">approved by their PI, not admin</div>
+              </KpiButton>
               <KpiButton onClick={() => goPeopleTab('pis')}>
                 <div className="n">{approvedDoctors.length}</div>
                 <div className="l">Verified PIs</div>
@@ -1189,7 +1313,12 @@ export function AdminDashboard({ user }: { user: User }) {
                 <div className="n">{distinctHospitals}</div>
                 <div className="l">Affiliated Hospitals</div>
               </KpiButton>
-              <KpiButton onClick={() => setAdminTab('activity')}>
+              <KpiButton active={accountsDrill === 'cities'} onClick={() => toggleAccountsDrill('cities')}>
+                <div className="n">{accountCities.length}</div>
+                <div className="l">Cities of signed-in users</div>
+                <div className="d">from account profiles</div>
+              </KpiButton>
+              <KpiButton active={accountsDrill === 'claims'} onClick={() => toggleAccountsDrill('claims')}>
                 <div className="n">{claimedAddedTotal}</div>
                 <div className="l">Claimed & Added Trials</div>
                 <div className="d">
@@ -1230,6 +1359,90 @@ export function AdminDashboard({ user }: { user: User }) {
               </DrillPanel>
             )}
 
+
+            {accountsDrill === 'cities' && (
+              <DrillPanel
+                title={`Cities of registered accounts (${accountCities.length})`}
+                note="Where provider and public accounts say they are, with their most recent sign-in. Public accounts that gave no city are counted as “not given”."
+                onClose={() => setAccountsDrill(null)}
+              >
+                <div className="tablewrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>City</th>
+                        <th>Accounts</th>
+                        <th>Signed in (last {periodDays} days)</th>
+                        <th>Last sign-in</th>
+                        <th>Who</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {accountCities.map((c) => (
+                        <tr key={c.city}>
+                          <td><b>{c.city}</b></td>
+                          <td>{c.people.length}</td>
+                          <td>{c.recent}</td>
+                          <td>{c.lastLogin ? formatTimestamp(c.lastLogin) : '—'}</td>
+                          <td className="sup">
+                            {c.people.slice(0, 6).map((p) => p.name).join(', ')}
+                            {c.people.length > 6 ? ` +${c.people.length - 6}` : ''}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </DrillPanel>
+            )}
+
+            {accountsDrill === 'claims' && (
+              <DrillPanel
+                title={`Claimed trials (${claims.length}) — who claimed what`}
+                note="Every claimed trial site, newest first. The Claimed & Added Trials tab has added trials and locations too."
+                onClose={() => setAccountsDrill(null)}
+              >
+                <div className="tablewrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Trial</th>
+                        <th>Site</th>
+                        <th>Claimed by</th>
+                        <th>Team (PI)</th>
+                        <th>When</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...claims]
+                        .sort((a, b) => (timestampMs(b.claimedAt) ?? 0) - (timestampMs(a.claimedAt) ?? 0))
+                        .map((c) => (
+                          <tr key={c.id}>
+                            <td>
+                              <b>{c.nctId}</b>
+                              {c.briefTitle && <div className="sup">{c.briefTitle}</div>}
+                            </td>
+                            <td>{[c.facility, c.city].filter(Boolean).join(', ')}</td>
+                            <td>
+                              {c.claimedByName}
+                              <div className="sup">
+                                {c.claimedByTitle ?? ROLE_LABEL[c.claimedByRole]} · {c.claimedByEmail}
+                              </div>
+                            </td>
+                            <td>{(c.teamPiUid && allUsers.find((u) => u.uid === c.teamPiUid)?.name) || '—'}</td>
+                            <td>{formatTimestamp(c.claimedAt)}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="actions">
+                  <button className="btn" onClick={() => setAdminTab('activity')}>
+                    Open Claimed &amp; Added Trials ›
+                  </button>
+                </div>
+              </DrillPanel>
+            )}
 
             {/* Sub-tabs */}
             <div className="portal-tabs" style={{ marginTop: 18, scrollMarginTop: 12 }} ref={peopleTabsRef}>
@@ -1350,6 +1563,14 @@ export function AdminDashboard({ user }: { user: User }) {
                                   </button>
                                   <button
                                     className="btn"
+                                    style={{ padding: '6px 12px', fontSize: 12 }}
+                                    onClick={() => setRoleChangeTarget(d)}
+                                    title="Signed up as a PI but is really a coordinator? Place them under their PI(s)."
+                                  >
+                                    Make Coordinator
+                                  </button>
+                                  <button
+                                    className="btn"
                                     style={{ padding: '6px 12px', fontSize: 12, color: 'var(--red)' }}
                                     disabled={busyDoctorUid === d.uid}
                                     onClick={() => handleRejectDoctor(d.uid, d.name)}
@@ -1408,7 +1629,7 @@ export function AdminDashboard({ user }: { user: User }) {
                         </thead>
                         <tbody>
                           {visibleApprovedDoctors.filter(ofShownKind).map((d) => {
-                            const team = coordinators.filter((u) => u.doctorUid === d.uid);
+                            const team = coordinators.filter((u) => approvedPiUids(u).includes(d.uid));
                             return (
                               <tr key={d.uid} className={rowCls(d.uid)}>
                                 <td>{contactedCell(d.uid)}</td>
@@ -1556,7 +1777,9 @@ export function AdminDashboard({ user }: { user: User }) {
                               </td>
                               <td>{ROLE_LABEL[h.memberRole] ?? h.memberRole}</td>
                               <td>
-                                <span className={`pill ${h.decision}`}>{h.decision === 'approved' ? 'Approved' : 'Rejected'}</span>
+                                <span className={`pill ${h.decision === 'revoked' ? 'rejected' : h.decision}`}>
+                                  {h.decision === 'approved' ? 'Approved' : h.decision === 'revoked' ? 'Revoked' : 'Rejected'}
+                                </span>
                               </td>
                               <td>
                                 {h.piName}
@@ -1735,7 +1958,6 @@ export function AdminDashboard({ user }: { user: User }) {
         <ChangeRoleModal
           admin={adminActor}
           pi={roleChangeTarget}
-          approvedPis={approvedDoctors}
           linkedCoordinatorCount={
             coordinators.filter(
               (c) => (c.requestedDoctorEmail ?? '').toLowerCase() === roleChangeTarget.email.toLowerCase(),
@@ -1761,6 +1983,14 @@ export function AdminDashboard({ user }: { user: User }) {
             setMergeDialog({ keep: editTarget });
             setEditTarget(null);
           }}
+          onChangeRole={
+            editTarget.role === 'doctor' || editTarget.role === 'user'
+              ? () => {
+                  setRoleChangeTarget(editTarget);
+                  setEditTarget(null);
+                }
+              : undefined
+          }
         />
       )}
 

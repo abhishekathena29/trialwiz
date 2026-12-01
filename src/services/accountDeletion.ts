@@ -9,11 +9,12 @@ import {
   writeBatch,
   type DocumentReference,
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { auth, db } from '../firebase';
 import { accountLabel, type AddedSite, type SubmittedTrial, type TrialClaim, type UserProfile } from '../types';
 import { ADDED_SITES_COLLECTION } from './addedSites';
 import type { AuditActor } from './audit';
 import { CLAIM_PRIVATE_COLLECTION, CLAIMS_COLLECTION } from './trialClaims';
+import { approvedPiUids, replacePiPatch } from '../utils/team';
 import { SUBMITTED_TRIALS_COLLECTION } from './trialSubmissions';
 
 /** Tombstones of accounts an admin deleted, at `deletedAccounts/{uid}`. The browser can't delete
@@ -42,17 +43,22 @@ export async function loadDeletionPlan(account: UserProfile): Promise<DeletionPl
   const firestore = requireDb();
   const rows = async <T,>(col: string, field: string, value: string) =>
     (await getDocs(query(collection(firestore, col), where(field, '==', value)))).docs.map((d) => d.data() as T);
-  const [linked, named, claims, submitted, addedSites] = await Promise.all([
+  const email = account.email.trim().toLowerCase();
+  const isDoc = account.role === 'doctor';
+  const none = Promise.resolve([] as UserProfile[]);
+  const [linked, named, namedMany, approvedBy, claims, submitted, addedSites] = await Promise.all([
     rows<UserProfile>(USERS, 'doctorUid', account.uid),
-    account.role === 'doctor'
-      ? rows<UserProfile>(USERS, 'requestedDoctorEmail', account.email.trim().toLowerCase())
-      : Promise.resolve([] as UserProfile[]),
+    isDoc ? rows<UserProfile>(USERS, 'requestedDoctorEmail', email) : none,
+    isDoc ? (async () => (await getDocs(query(collection(firestore, USERS), where('requestedDoctorEmails', 'array-contains', email)))).docs.map((d) => d.data() as UserProfile))() : none,
+    isDoc ? (async () => (await getDocs(query(collection(firestore, USERS), where('piUids', 'array-contains', account.uid)))).docs.map((d) => d.data() as UserProfile))() : none,
     rows<TrialClaim>(CLAIMS_COLLECTION, 'claimedByUid', account.uid),
     rows<SubmittedTrial>(SUBMITTED_TRIALS_COLLECTION, 'submittedBy', account.uid),
     rows<AddedSite>(ADDED_SITES_COLLECTION, 'addedByUid', account.uid),
   ]);
   const coordinators = new Map<string, UserProfile>();
-  for (const c of [...linked, ...named]) if (c.role === 'coordinator' && c.uid !== account.uid) coordinators.set(c.uid, c);
+  for (const c of [...linked, ...named, ...namedMany, ...approvedBy]) {
+    if ((c.role === 'coordinator' || c.role === 'doctor') && c.uid !== account.uid) coordinators.set(c.uid, c);
+  }
   return { coordinators: [...coordinators.values()], claims, submitted, addedSites };
 }
 
@@ -123,20 +129,17 @@ export async function deleteAccountByAdmin(
   // Coordinators
   for (const c of plan.coordinators) {
     const ref = doc(firestore, USERS, c.uid);
+    const wasApproved = approvedPiUids(c).includes(account.uid);
     if (choices.coordinators === 'move' && to) {
-      w.update(ref, {
-        doctorUid: c.status === 'approved' ? to.uid : null,
-        requestedDoctorEmail: to.email.trim().toLowerCase(),
-        requestedDoctorName: to.name,
-      });
-      if (c.status === 'approved') {
+      w.update(ref, replacePiPatch(c, account, to, true));
+      if (wasApproved) {
         const log = doc(collection(firestore, 'teamApprovals'));
         w.set(log, {
           id: log.id,
           memberUid: c.uid,
           memberName: c.name,
           memberEmail: c.email,
-          memberRole: 'coordinator',
+          memberRole: c.role === 'doctor' ? 'trialDoctor' : 'coordinator',
           decision: 'approved',
           piUid: to.uid,
           piName: to.name,
@@ -149,7 +152,7 @@ export async function deleteAccountByAdmin(
         });
       }
     } else {
-      w.update(ref, { status: 'pending', doctorUid: null });
+      w.update(ref, replacePiPatch(c, account));
     }
   }
   if (plan.coordinators.length) {
@@ -247,5 +250,26 @@ export async function deletedAccountState(uid: string): Promise<'active' | 'reus
     return (await getDoc(doc(db, USERS, uid))).exists() ? 'active' : 'reusable';
   } catch {
     return 'active';
+  }
+}
+
+/**
+ * Frees a deleted account's email for a fresh sign-up by erasing its Firebase Auth login through
+ * the `/api/delete-login` server function (admin-only). Returns false when the server function
+ * isn't set up (no FIREBASE_SERVICE_ACCOUNT on Vercel) — the tombstone then still lets the email
+ * be reused once `npm run purge-deleted-accounts` runs.
+ */
+export async function purgeDeletedLogin(uid: string): Promise<boolean> {
+  const user = auth?.currentUser;
+  if (!user) return false;
+  try {
+    const res = await fetch('/api/delete-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await user.getIdToken()}` },
+      body: JSON.stringify({ uid }),
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }

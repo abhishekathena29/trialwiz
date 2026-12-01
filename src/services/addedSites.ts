@@ -3,6 +3,7 @@ import { CITIES, matchCity } from '../data/cities';
 import { db } from '../firebase';
 import type { AddedSite, UserProfile } from '../types';
 import type { GroupedTrial } from '../utils/groupTrials';
+import { approvedPiUids } from '../utils/team';
 
 export const ADDED_SITES_COLLECTION = 'addedSites';
 
@@ -43,10 +44,13 @@ function locationFields(f: SiteFields) {
 }
 
 /** The PI a provider works for — themselves if they're a PI. Stored on claims and added sites so
- * the whole team (PI, coordinators, trial team doctors) can recognise and edit each other's work. */
-export function teamPiUidOf(profile: UserProfile): string | undefined {
+ * the whole team (PI, coordinators, trial team doctors) can recognise and edit each other's work.
+ * A coordinator under several PIs passes the one this item belongs to as `preferred`. */
+export function teamPiUidOf(profile: UserProfile, preferred?: string): string | undefined {
   if (profile.role === 'doctor') return profile.uid;
-  return profile.doctorUid ?? undefined;
+  const mine = approvedPiUids(profile);
+  if (preferred && mine.includes(preferred)) return preferred;
+  return profile.doctorUid && mine.includes(profile.doctorUid) ? profile.doctorUid : mine[0];
 }
 
 /**
@@ -54,7 +58,7 @@ export function teamPiUidOf(profile: UserProfile): string | undefined {
  * copied from the study so the row merges into the catalogue as one more site of that study —
  * it then shows on the public Trial Finder and can be claimed like any registry site.
  */
-export async function addSiteToTrial(study: GroupedTrial, fields: SiteFields, by: UserProfile): Promise<void> {
+export async function addSiteToTrial(study: GroupedTrial, fields: SiteFields, by: UserProfile, teamPiUid?: string): Promise<void> {
   const firestore = requireDb();
   const ref = doc(collection(firestore, ADDED_SITES_COLLECTION));
   const site: Omit<AddedSite, 'createdAt'> & { createdAt: unknown; teamPiUid?: string } = {
@@ -81,7 +85,7 @@ export async function addSiteToTrial(study: GroupedTrial, fields: SiteFields, by
     addedByUid: by.uid,
     addedByName: by.name,
     addedByRole: by.role === 'doctor' || by.role === 'coordinator' ? by.role : 'admin',
-    teamPiUid: teamPiUidOf(by),
+    teamPiUid: teamPiUidOf(by, teamPiUid),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };

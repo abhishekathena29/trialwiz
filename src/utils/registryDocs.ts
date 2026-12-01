@@ -1,4 +1,5 @@
 import type { RegistryTrialDoc, TrialSite } from '../types';
+import { normalizeStudySites } from './siteNormalize';
 
 /** Firestore doc ids can't contain `/`, and CTRI numbers do (`CTRI/2026/10/119100`). The same
  * encoding is used anywhere a trial id becomes a doc id (favorites, claims). */
@@ -28,6 +29,13 @@ export function rowsToRegistryDocs(rows: TrialSite[], syncedAt: string): Registr
     d.sites.push(compact(Object.fromEntries(SITE_FIELDS.map((f) => [f, row[f]])) as RegistryTrialDoc['sites'][number]));
   }
   return [...byId.values()];
+}
+
+/** Re-applies site normalisation (canonical hospital name and city, non-site rows and US
+ * call-centre numbers removed) to a stored doc. Idempotent, so docs written by an up-to-date seed
+ * are unchanged; docs from an older seed are fixed without reseeding. */
+export function normalizeRegistryDoc(d: RegistryTrialDoc): RegistryTrialDoc {
+  return { ...d, sites: normalizeStudySites(d.sites, { source: d.registry, sponsor: d.ctri?.primarySponsor }) };
 }
 
 export function expandRegistryTrial(d: RegistryTrialDoc): TrialSite[] {

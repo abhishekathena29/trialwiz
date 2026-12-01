@@ -17,6 +17,7 @@ import { accountLabel, type PiTitle, type PublicUserType, type UserContact, type
 import { writeAudit, type AuditActor } from './audit';
 import { recordAdminCreatedPi } from './piAuthorization';
 import { recordAdminCreatedTeamMember } from './teamApprovals';
+import { approvedPiUids } from '../utils/team';
 
 export const USERS_COLLECTION = 'users';
 /** Phone numbers live outside `users/` because PI profiles are publicly readable (coordinators
@@ -151,6 +152,8 @@ export async function createDoctorProfile(
   phones: AccountPhones = {},
   specialization = '',
   piTitle: PiTitle = 'pi',
+  /** Trial Team Doctors: the PIs they work with — each can verify them. */
+  pis: PiRef[] = [],
 ): Promise<void> {
   const firestore = requireDb();
   await saveUserPhones(uid, phones);
@@ -160,6 +163,7 @@ export async function createDoctorProfile(
     name,
     role: 'doctor',
     piTitle,
+    ...(pis.length ? requestedPiFields(pis) : {}),
     specialization: specialization.trim(),
     facility: facility.trim(),
     city: city.trim(),
@@ -227,8 +231,8 @@ export interface AdminCreateAccountParams {
   phones?: AccountPhones;
   /** PIs and doctors only. */
   specialization?: string;
-  /** Coordinators only: the approved PI they'll work under. */
-  supervisor?: UserProfile;
+  /** Coordinators only: the approved PI(s) they'll work under. */
+  supervisors?: UserProfile[];
   /** The admin creating the account — recorded as the authorizer of a new PI. */
   admin?: AuditActor;
 }
@@ -241,7 +245,8 @@ export async function createAccountByAdmin(params: AdminCreateAccountParams): Pr
   const firestore = requireDb();
   const isTeam = params.role === 'coordinator';
   const isPi = params.role === 'pi' || params.role === 'trialDoctor';
-  if (isTeam && !params.supervisor) {
+  const supervisors = params.supervisors ?? [];
+  if (isTeam && supervisors.length === 0) {
     throw new Error('Choose the Principal Investigator this coordinator works under.');
   }
   const appName = `admin_create_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -273,13 +278,13 @@ export async function createAccountByAdmin(params: AdminCreateAccountParams): Pr
         authorizedAt: serverTimestamp(),
       };
     } else if (isTeam) {
-      const sup = params.supervisor!;
+      const sup = supervisors[0];
       profile = {
         ...base,
         role: 'coordinator',
         status: 'approved',
-        requestedDoctorEmail: sup.email.trim().toLowerCase(),
-        requestedDoctorName: sup.name,
+        ...requestedPiFields(supervisors),
+        piUids: supervisors.map((p) => p.uid),
         doctorUid: sup.uid,
         facility: (params.facility ?? '').trim() || sup.facility || '',
         city: (params.city ?? '').trim() || sup.city || '',
@@ -300,13 +305,15 @@ export async function createAccountByAdmin(params: AdminCreateAccountParams): Pr
         (e) => console.warn('[TrialWiz] authorization history write failed (admin-created PI):', e),
       );
     }
-    if (isTeam && params.admin && params.supervisor) {
-      await recordAdminCreatedTeamMember(profile as unknown as UserProfile, params.supervisor, {
-        uid: params.admin.uid,
-        email: params.admin.email,
-        name: params.admin.name ?? 'TrialWiz admin',
-        role: 'admin',
-      }).catch((e) => console.warn('[TrialWiz] team approval log write failed (admin-created member):', e));
+    if (isTeam && params.admin) {
+      for (const sup of supervisors) {
+        await recordAdminCreatedTeamMember(profile as unknown as UserProfile, sup, {
+          uid: params.admin.uid,
+          email: params.admin.email,
+          name: params.admin.name ?? 'TrialWiz admin',
+          role: 'admin',
+        }).catch((e) => console.warn('[TrialWiz] team approval log write failed (admin-created member):', e));
+      }
     }
 
     return uid;
@@ -335,18 +342,38 @@ export async function findDoctorByEmail(email: string): Promise<UserProfile | nu
   return docMatch ? (docMatch.data() as UserProfile) : null;
 }
 
+/** A PI someone asks to work under. */
+export interface PiRef {
+  email: string;
+  name: string;
+}
+
+/** The `requestedDoctor*` fields for a list of PIs — the first is also kept in the older
+ * single-PI fields, which older code paths and accounts still use. */
+function requestedPiFields(pis: PiRef[]) {
+  const list = pis.map((p) => ({ email: p.email.trim().toLowerCase(), name: p.name }));
+  return {
+    requestedDoctorEmail: list[0]?.email ?? '',
+    requestedDoctorName: list[0]?.name ?? '',
+    requestedDoctorEmails: list.map((p) => p.email),
+    requestedDoctorNames: Object.fromEntries(list.map((p) => [p.email, p.name])),
+  };
+}
+
+/** A trial coordinator signs up, naming one or more PIs they work under. Each PI approves them
+ * separately; they're pending until the first one does. */
 export async function createCoordinatorProfile(
   uid: string,
   email: string,
   name: string,
-  requestedDoctorEmail: string,
+  pis: PiRef[],
   facility: string,
   city: string,
   state: string,
-  requestedDoctorName?: string,
   phones: AccountPhones = {},
 ): Promise<void> {
   const firestore = requireDb();
+  if (!pis.length) throw new Error('Choose at least one Principal Investigator.');
   await saveUserPhones(uid, phones);
   await setDoc(doc(firestore, USERS_COLLECTION, uid), {
     uid,
@@ -354,8 +381,7 @@ export async function createCoordinatorProfile(
     name,
     role: 'coordinator',
     status: 'pending',
-    requestedDoctorEmail: requestedDoctorEmail.trim().toLowerCase(),
-    requestedDoctorName: requestedDoctorName || '',
+    ...requestedPiFields(pis),
     doctorUid: null,
     facility,
     city,
@@ -366,36 +392,80 @@ export async function createCoordinatorProfile(
   });
 }
 
-/** Re-request approval from a (possibly different) doctor after a rejection. */
-export async function requestDoctor(uid: string, requestedDoctorEmail: string): Promise<void> {
+/**
+ * A coordinator (or Trial Team Doctor) changes which PIs they ask to work under — adding a
+ * consultant, or asking again after a rejection. PIs who already approved them stay; a PI who is
+ * asked again has their earlier rejection withdrawn so they see a fresh request. Someone with no
+ * approving PI goes (back) to pending.
+ */
+export async function updateRequestedPis(me: UserProfile, pis: PiRef[], leaveUids: string[] = []): Promise<void> {
   const firestore = requireDb();
-  await updateDoc(doc(firestore, USERS_COLLECTION, uid), {
-    requestedDoctorEmail: requestedDoctorEmail.trim().toLowerCase(),
-    doctorUid: null,
-    status: 'pending',
-  });
+  if (!pis.length) throw new Error('Choose at least one Principal Investigator.');
+  const asked = new Set(pis.map((p) => p.email.trim().toLowerCase()));
+  const askedPis = await Promise.all([...asked].map((e) => findDoctorByEmail(e)));
+  // Asking a PI again withdraws their earlier rejection, so they see a fresh request.
+  const rejectedPiUids = (me.rejectedPiUids ?? []).filter((uid) => !askedPis.some((p) => p?.uid === uid));
+  // Leaving a team: drop that PI's approval (only ever shrinks — firestore.rules).
+  const piUids = approvedPiUids(me).filter((uid) => !leaveUids.includes(uid) && askedPis.some((p) => p?.uid === uid));
+  const doctorUid = piUids.length === 0 ? null : me.doctorUid && piUids.includes(me.doctorUid) ? me.doctorUid : piUids[0];
+  const patch: Record<string, unknown> = {
+    ...requestedPiFields(pis),
+    ...(me.rejectedPiUids ? { rejectedPiUids } : {}),
+    ...(me.piUids || piUids.length !== approvedPiUids(me).length ? { piUids } : {}),
+  };
+  if (me.role === 'coordinator') {
+    patch.doctorUid = doctorUid;
+    if (piUids.length === 0) patch.status = 'pending';
+  }
+  if (me.role === 'doctor' && me.status === 'rejected') patch.status = 'pending';
+  await updateDoc(doc(firestore, USERS_COLLECTION, me.uid), patch);
 }
 
-/** Coordinators who named this PI's email at sign-up, regardless of status — the PI's dashboard
- * splits them into pending/approved/rejected lists client-side. Live: updates the moment someone
- * names them, or an existing coordinator's status changes. */
-export function subscribeTeamForPi(piEmail: string, onChange: (members: UserProfile[]) => void): () => void {
-  if (!db) {
+/** Older single-PI re-request (rejected coordinator naming a PI again). */
+export async function requestDoctor(me: UserProfile, requestedDoctorEmail: string, name = ''): Promise<void> {
+  await updateRequestedPis(me, [{ email: requestedDoctorEmail, name }]);
+}
+
+/** Everyone who named this PI or works under them — coordinators and linked Trial Team Doctors,
+ * any status; the dashboard splits them per this PI's decision. Reads both the multi-PI fields and
+ * the older single-PI ones. Live. */
+export function subscribeTeamForPi(pi: Pick<UserProfile, 'uid' | 'email'>, onChange: (members: UserProfile[]) => void): () => void {
+  const firestore = db;
+  if (!firestore) {
     onChange([]);
     return () => {};
   }
-  return onSnapshot(
-    query(
-      collection(db, USERS_COLLECTION),
-      where('role', '==', 'coordinator'),
-      where('requestedDoctorEmail', '==', piEmail.trim().toLowerCase()),
+  const email = pi.email.trim().toLowerCase();
+  const users = collection(firestore, USERS_COLLECTION);
+  const queries = [
+    query(users, where('role', '==', 'coordinator'), where('requestedDoctorEmail', '==', email)),
+    query(users, where('role', '==', 'coordinator'), where('requestedDoctorEmails', 'array-contains', email)),
+    query(users, where('role', '==', 'coordinator'), where('piUids', 'array-contains', pi.uid)),
+    query(users, where('role', '==', 'coordinator'), where('doctorUid', '==', pi.uid)),
+    query(users, where('role', '==', 'doctor'), where('requestedDoctorEmails', 'array-contains', email)),
+    query(users, where('role', '==', 'doctor'), where('piUids', 'array-contains', pi.uid)),
+  ];
+  const parts: UserProfile[][] = queries.map(() => []);
+  const emit = () => {
+    const byUid = new Map<string, UserProfile>();
+    for (const list of parts) for (const p of list) if (p.uid !== pi.uid) byUid.set(p.uid, p);
+    onChange([...byUid.values()]);
+  };
+  const unsubs = queries.map((q, i) =>
+    onSnapshot(
+      q,
+      (snap) => {
+        parts[i] = snap.docs.map((d) => d.data() as UserProfile);
+        emit();
+      },
+      (err) => {
+        console.warn('[TrialWiz] team subscription failed:', err);
+        parts[i] = [];
+        emit();
+      },
     ),
-    (snap) => onChange(snap.docs.map((d) => d.data() as UserProfile)),
-    (err) => {
-      console.warn('[TrialWiz] coordinator subscription failed:', err);
-      onChange([]);
-    },
   );
+  return () => unsubs.forEach((u) => u());
 }
 
 /** Admin-only: every trial coordinator account, any status. */
@@ -422,26 +492,55 @@ export function subscribeCoordinators(onChange: (coordinators: UserProfile[]) =>
  */
 export async function changePiToCoordinator(
   admin: AuditActor,
-  pi: UserProfile,
-  supervisor: UserProfile,
-): Promise<void> {
+  account: UserProfile,
+  supervisors: UserProfile[],
+  /** Move what they claimed / added as a PI onto the first supervisor's team. */
+  moveTeamItems = true,
+): Promise<number> {
   const firestore = requireDb();
-  await updateDoc(doc(firestore, USERS_COLLECTION, pi.uid), {
+  if (!supervisors.length) throw new Error('Choose at least one supervising Principal Investigator.');
+  const first = supervisors[0];
+  let moved = 0;
+  if (moveTeamItems) {
+    for (const [col, field] of [
+      ['trialClaims', 'teamPiUid'],
+      ['addedSites', 'teamPiUid'],
+      ['submittedTrials', 'teamPiUid'],
+      ['submittedTrials', 'doctorUid'],
+    ] as const) {
+      const snap = await getDocs(query(collection(firestore, col), where(field, '==', account.uid)));
+      for (const d of snap.docs) {
+        await updateDoc(d.ref, { [field]: first.uid });
+        moved++;
+      }
+    }
+  }
+  await updateDoc(doc(firestore, USERS_COLLECTION, account.uid), {
     role: 'coordinator',
     status: 'approved',
-    requestedDoctorEmail: supervisor.email.trim().toLowerCase(),
-    requestedDoctorName: supervisor.name,
-    doctorUid: supervisor.uid,
-    facility: pi.facility || supervisor.facility || '',
-    city: pi.city || supervisor.city || '',
-    state: pi.state || supervisor.state || '',
+    ...requestedPiFields(supervisors),
+    piUids: supervisors.map((s) => s.uid),
+    rejectedPiUids: [],
+    doctorUid: first.uid,
+    facility: account.facility || first.facility || '',
+    city: account.city || first.city || '',
+    state: account.state || first.state || '',
   });
+  for (const sup of supervisors) {
+    await recordAdminCreatedTeamMember({ ...account, role: 'coordinator' }, sup, {
+      uid: admin.uid,
+      email: admin.email,
+      name: admin.name ?? 'TrialWiz admin',
+      role: 'admin',
+    }).catch((e) => console.warn('[TrialWiz] team approval log write failed (role change):', e));
+  }
   await writeAudit(
     admin,
     'role_changed',
-    `${pi.name} <${pi.email}>`,
-    `Principal Investigator → Trial Coordinator (under ${supervisor.name} <${supervisor.email}>)`,
+    `${account.name} <${account.email}>`,
+    `${accountLabel(account)} → Trial Coordinator (under ${supervisors.map((s) => `${s.name} <${s.email}>`).join(', ')})${moved ? ` · ${moved} team item(s) moved to ${first.name}` : ''}`,
   ).catch((e) => console.warn('[TrialWiz] audit write failed (role change):', e));
+  return moved;
 }
 
 /** Admin-only: promotes a trial coordinator to an approved Principal Investigator. */
@@ -449,10 +548,19 @@ export async function changeCoordinatorToPi(admin: AuditActor, coordinator: User
   const firestore = requireDb();
   await updateDoc(doc(firestore, USERS_COLLECTION, coordinator.uid), {
     role: 'doctor',
+    piTitle: 'pi',
     status: 'approved',
     requestedDoctorEmail: '',
     requestedDoctorName: '',
+    requestedDoctorEmails: [],
+    requestedDoctorNames: {},
+    piUids: [],
+    rejectedPiUids: [],
     doctorUid: null,
+    authorizedByUid: admin.uid,
+    authorizedByName: admin.name ?? 'TrialWiz admin',
+    authorizedByRole: 'admin',
+    authorizedAt: serverTimestamp(),
   });
   await writeAudit(
     admin,
@@ -528,14 +636,23 @@ export async function updateAccountByAdmin(
   ).catch((e) => console.warn('[TrialWiz] audit write failed (account edit):', e));
 }
 
-/** The signed-in user edits their own details. firestore.rules keep a verified PI's hospital
- * fixed (it decides which PIs they may authorize) — only an admin can change it. */
+/** The signed-in user edits their own details. A verified PI moving hospital is allowed (their
+ * hospital decides which PIs they may authorize, so the move is recorded in the audit trail for
+ * admin to see). */
 export async function updateOwnAccount(account: UserProfile, edit: AccountEdit, phones: AccountPhones): Promise<void> {
   const firestore = requireDb();
   const patch = cleanEdit(edit);
-  if (account.role === 'doctor' && account.status === 'approved') delete patch.facility;
   delete patch.piTitle; // the PI / Trial Team Doctor label is set by admin
   delete patch.userType; // so is Individual vs Referring doctor
   if (Object.keys(patch).length) await updateDoc(doc(firestore, USERS_COLLECTION, account.uid), patch);
   await writePhones(account.uid, phones);
+  const before = (account.facility ?? '').trim();
+  if (patch.facility !== undefined && patch.facility !== before && account.role !== 'user') {
+    await writeAudit(
+      { uid: account.uid, email: account.email, name: account.name },
+      'hospital_changed',
+      `${account.name} <${account.email}>`,
+      `${accountLabel(account)} changed their hospital: "${before}" → "${patch.facility}"`,
+    ).catch((e) => console.warn('[TrialWiz] audit write failed (hospital change):', e));
+  }
 }

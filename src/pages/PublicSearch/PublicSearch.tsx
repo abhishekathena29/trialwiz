@@ -12,8 +12,9 @@ import { useAuthUser } from '../../hooks/useAuthUser';
 import { useUserProfile } from '../../hooks/useUserProfile';
 import { useFavorites } from '../../hooks/useFavorites';
 import { useTrialCatalogue } from '../../hooks/useTrialCatalogue';
-import type { TrialSite } from '../../types';
+import { cancerTypesOf, type TrialSite } from '../../types';
 import { centreKey } from '../../utils/format';
+import { matchesBiomarker } from '../../utils/eligibility';
 import { haversineKm } from '../../utils/geo';
 import { groupByNctId, type GroupedTrial } from '../../utils/groupTrials';
 import './PublicSearch.css';
@@ -25,6 +26,7 @@ import { SavedTrials } from './SavedTrials';
 import { SearchPanel, type SearchFilters } from './SearchPanel';
 import { TrialDetail } from './TrialDetail';
 import { TrialListView } from './TrialListView';
+import { ViewerContext } from './viewerContext';
 
 type Seg = 'cancer' | 'centre' | 'search' | 'saved';
 type LocMode = 'none' | 'gps' | 'city' | 'region';
@@ -219,7 +221,7 @@ export function PublicSearch() {
 
   function openCancer(cancerType: string) {
     setActiveList({ kind: 'cancer', value: cancerType });
-    const matches = scopedRows.filter((r) => r.cancerType === cancerType).sort((a, b) => (a.distanceKm ?? 9e9) - (b.distanceKm ?? 9e9));
+    const matches = scopedRows.filter((r) => cancerTypesOf(r).includes(cancerType)).sort((a, b) => (a.distanceKm ?? 9e9) - (b.distanceKm ?? 9e9));
     logDemand({ cond: cancerType, where: locLabelForLog, line: 'any', met: 'any', bio: '', resultCount: matches.length });
     logUsage('browse', cancerType, locLabelForLog);
   }
@@ -246,14 +248,12 @@ export function PublicSearch() {
     let recs = scopedRows;
     if (cond) {
       const lc = cond.toLowerCase();
-      recs = recs.filter((r) => r.cancerType.toLowerCase().includes(lc) || r.conditions.some((c) => c.toLowerCase().includes(lc)));
+      recs = recs.filter((r) => cancerTypesOf(r).some((t) => t.toLowerCase().includes(lc)) || r.conditions.some((c) => c.toLowerCase().includes(lc)));
     }
     recs = recs.filter((r) => {
-      if (filters.bio) {
-        const lc = filters.bio.toLowerCase();
-        const hay = `${r.briefTitle} ${r.eligibilityCriteria ?? ''}`.toLowerCase();
-        if (!hay.includes(lc)) return false;
-      }
+      // Inclusion criteria only — a biomarker listed under exclusion means the trial turns those
+      // patients away (e.g. "NTRK" in NSCLC trials that exclude NTRK fusions).
+      if (filters.bio && !matchesBiomarker(r, filters.bio)) return false;
       if (filters.met !== 'any' && r.metastatic !== filters.met) return false;
       if (filters.line !== 'any' && r.lineOfTherapy !== filters.line) return false;
       if (filters.other) {
@@ -288,7 +288,7 @@ export function PublicSearch() {
   const activeListRows = useMemo<GroupedTrial[]>(() => {
     if (!activeList) return [];
     const filtered = scopedRows.filter((r) =>
-      activeList.kind === 'cancer' ? r.cancerType === activeList.value : centreKey(r.facility, r.city) === centreKey(activeList.facility, activeList.city),
+      activeList.kind === 'cancer' ? cancerTypesOf(r).includes(activeList.value) : centreKey(r.facility, r.city) === centreKey(activeList.facility, activeList.city),
     );
     return groupByNctId(filtered);
   }, [activeList, scopedRows]);
@@ -299,7 +299,14 @@ export function PublicSearch() {
     ? `🗂 Trial data synced ${new Date(fetchedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })} · live from ClinicalTrials.gov`
     : '🗂 Syncing with ClinicalTrials.gov…';
 
+  // Approved PIs, Trial Team Doctors and coordinators get a "Claim" button on every trial.
+  const viewer = useMemo(
+    () => ({ canClaim: (profile?.role === 'doctor' || profile?.role === 'coordinator') && profile.status === 'approved' }),
+    [profile?.role, profile?.status],
+  );
+
   return (
+    <ViewerContext.Provider value={viewer}>
     <div className="tw-public">
       <header className="top">
         <div className="top-inner">
@@ -497,5 +504,6 @@ export function PublicSearch() {
         site can determine eligibility.
       </footer>
     </div>
+    </ViewerContext.Provider>
   );
 }

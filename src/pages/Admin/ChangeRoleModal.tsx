@@ -1,39 +1,56 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { PiPicker } from '../../components/PiPicker';
+import { loadVerifiedPis } from '../../services/verifiedPis';
 import type { AuditActor } from '../../services/audit';
 import { changePiToCoordinator } from '../../services/profiles';
-import type { UserProfile } from '../../types';
+import { accountLabel, type UserProfile } from '../../types';
 import './Admin.css';
 
 interface Props {
   admin: AuditActor;
-  /** The Principal Investigator being changed to a trial coordinator. */
+  /** The account being made a trial coordinator — a PI (pending or verified), a Trial Team Doctor,
+   * or a public account that should have registered as a coordinator. */
   pi: UserProfile;
-  /** Approved PIs the new coordinator can be placed under. */
-  approvedPis: UserProfile[];
   /** How many coordinators currently name this PI — they lose their approving PI. */
   linkedCoordinatorCount: number;
   onClose: () => void;
   onChanged: (message: string) => void;
 }
 
-export function ChangeRoleModal({ admin, pi, approvedPis, linkedCoordinatorCount, onClose, onChanged }: Props) {
-  const candidates = approvedPis.filter((d) => d.uid !== pi.uid);
-  const sameHospital = candidates.find(
-    (d) => (d.facility ?? '').trim().toLowerCase() === (pi.facility ?? '').trim().toLowerCase(),
-  );
-  const [supervisorUid, setSupervisorUid] = useState(sameHospital?.uid ?? '');
+/** Admin: turn an account into a Trial Coordinator under one or more PIs (e.g. someone who signed
+ * up as a PI but works as a coordinator for Dr X). */
+export function ChangeRoleModal({ admin, pi, linkedCoordinatorCount, onClose, onChanged }: Props) {
+  const [supervisors, setSupervisors] = useState<UserProfile[]>([]);
+  const [moveItems, setMoveItems] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const supervisor = candidates.find((d) => d.uid === supervisorUid);
+
+  // Suggest a verified PI at the same hospital.
+  useEffect(() => {
+    let cancelled = false;
+    const key = (pi.facility ?? '').trim().toLowerCase();
+    if (!key) return;
+    loadVerifiedPis()
+      .then((all) => {
+        const same = all.find((d) => d.uid !== pi.uid && (d.facility ?? '').trim().toLowerCase() === key);
+        if (!cancelled && same) setSupervisors((cur) => (cur.length ? cur : [same]));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [pi.uid, pi.facility]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!supervisor) return;
+    if (!supervisors.length) return;
     setBusy(true);
     setErr('');
     try {
-      await changePiToCoordinator(admin, pi, supervisor);
-      onChanged(`${pi.name} is now a Trial Coordinator under ${supervisor.name}.`);
+      const moved = await changePiToCoordinator(admin, pi, supervisors, moveItems && pi.role === 'doctor');
+      onChanged(
+        `${pi.name} is now a Trial Coordinator under ${supervisors.map((s) => s.name).join(', ')}${moved ? ` — ${moved} claim(s)/trial(s) moved to ${supervisors[0].name}'s team` : ''}.`,
+      );
       onClose();
     } catch (e) {
       console.error('[TrialWiz] role change error:', e);
@@ -45,13 +62,14 @@ export function ChangeRoleModal({ admin, pi, approvedPis, linkedCoordinatorCount
 
   return (
     <div className="claim-modal-overlay" onClick={onClose}>
-      <div className="claim-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
+      <div className="claim-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
         <div className="claim-modal-head">
           <div>
             <span className="claim-badge-role">Change Role</span>
-            <h2>Principal Investigator → Trial Coordinator</h2>
+            <h2>{accountLabel(pi)} → Trial Coordinator</h2>
             <p className="claim-sub">
               {pi.name} · {pi.email}
+              {pi.facility ? ` · ${pi.facility}` : ''}
             </p>
           </div>
           <button className="claim-close-btn" onClick={onClose} type="button" aria-label="Close">
@@ -64,34 +82,28 @@ export function ChangeRoleModal({ admin, pi, approvedPis, linkedCoordinatorCount
         <form onSubmit={submit} className="claim-form">
           <div className="form-group">
             <label htmlFor="role-supervisor">
-              Supervising Principal Investigator <span className="req">*</span>
+              Supervising Principal Investigator(s) <span className="req">*</span>
             </label>
-            <span className="field-hint">The coordinator will work under, and be approved for, this PI.</span>
-            {candidates.length === 0 ? (
-              <div className="sup">There are no other approved Principal Investigators to place this account under.</div>
-            ) : (
-              <select
-                id="role-supervisor"
-                className="claim-select"
-                value={supervisorUid}
-                onChange={(e) => setSupervisorUid(e.target.value)}
-                required
-              >
-                <option value="" disabled>
-                  Select a Principal Investigator…
-                </option>
-                {candidates.map((d) => (
-                  <option key={d.uid} value={d.uid}>
-                    {d.name} — {d.facility || 'no hospital'} ({d.email})
-                  </option>
-                ))}
-              </select>
-            )}
+            <span className="field-hint">
+              They work under — and are approved for — these PIs straight away. Add more than one if they coordinate for
+              several consultants.
+            </span>
+            <PiPicker id="role-supervisor" value={supervisors} onChange={setSupervisors} exclude={[pi.uid]} autoFocus />
           </div>
 
+          {pi.role === 'doctor' && (
+            <label className="checkbox-label" style={{ fontSize: 12.5 }}>
+              <input type="checkbox" checked={moveItems} onChange={(e) => setMoveItems(e.target.checked)} />
+              <span>
+                Move the trials they claimed or added as a PI onto {supervisors[0]?.name ?? 'the first PI'}’s team (so that
+                PI and their coordinators can manage and close them).
+              </span>
+            </label>
+          )}
+
           <div className="note" style={{ marginTop: 12 }}>
-            Trials this person has already claimed stay claimed. As a coordinator they can no longer close trials or
-            approve coordinators.
+            Claims they made stay theirs; as a coordinator they can still edit and close their team’s trials, but can no
+            longer approve coordinators or authorize PIs.
             {linkedCoordinatorCount > 0 && (
               <>
                 {' '}
@@ -99,7 +111,7 @@ export function ChangeRoleModal({ admin, pi, approvedPis, linkedCoordinatorCount
                   {linkedCoordinatorCount} coordinator{linkedCoordinatorCount === 1 ? '' : 's'} currently name
                   {linkedCoordinatorCount === 1 ? 's' : ''} this PI
                 </b>{' '}
-                — they keep their approval but will need a new PI to approve anyone new.
+                — they keep their approval but will need another PI to approve anyone new.
               </>
             )}{' '}
             The change is recorded in the audit trail.
@@ -109,7 +121,7 @@ export function ChangeRoleModal({ admin, pi, approvedPis, linkedCoordinatorCount
             <button type="button" className="btn" onClick={onClose} disabled={busy}>
               Cancel
             </button>
-            <button type="submit" className="btn primary" disabled={busy || !supervisor}>
+            <button type="submit" className="btn primary" disabled={busy || supervisors.length === 0}>
               {busy ? 'Changing…' : 'Change to Trial Coordinator'}
             </button>
           </div>

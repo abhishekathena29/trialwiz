@@ -1,14 +1,18 @@
 import { useMemo, useState } from 'react';
 import type { TrialSite } from '../../types';
 import { initials, PLACEHOLDER_LABEL } from '../../utils/format';
+import { canonicalHospital } from '../../utils/siteNormalize';
 import { tallyByCentre } from '../../utils/trialStats';
 
-/** Every word of the query must appear in the centre's name or city — "tata mumbai" finds
- * "Tata Memorial Hospital, Mumbai", word order doesn't matter. */
+/** Every word of the query must appear in the centre's name, city, or — for hospitals on the master
+ * list, which sites are normalised onto — one of its abbreviations: "tata mumbai" finds "Tata
+ * Memorial Hospital · Mumbai", "aiims" finds "All India Institute of Medical Sciences, New Delhi",
+ * "tmc kolkata" finds "Tata Medical Center". Word order doesn't matter. */
 function matchesCentre(query: string, facility: string, city: string): boolean {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const hay = `${facility} ${city}`.toLowerCase();
+  const h = canonicalHospital(facility);
+  const hay = [facility, city, ...(h?.aliases ?? [])].join(' ').toLowerCase();
   return words.every((w) => hay.includes(w));
 }
 

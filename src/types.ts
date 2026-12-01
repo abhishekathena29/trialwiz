@@ -10,6 +10,13 @@ export interface TrialSite {
   cancerType: string;
   /** Category grouping: solid organ, haematology, or pediatric oncology */
   cancerCategory?: 'solid' | 'blood' | 'pediatric';
+  /** Hospital-submitted trials only: every category / cancer type the trial recruits for, when it
+   * spans more than one (e.g. a basket trial open to paediatric, haematology and solid tumours).
+   * `cancerCategory` / `cancerType` hold the first of each. See `cancerTypesOf`. */
+  cancerCategories?: Array<'solid' | 'blood' | 'pediatric'>;
+  cancerTypes?: string[];
+  /** Hospital-submitted trials only: the trial's public registry number (CTRI/… or NCT…), if any. */
+  registryNumber?: string;
   overallStatus: string;
   locationStatus?: string;
   phases: string[];
@@ -97,6 +104,12 @@ export type UserRole = 'doctor' | 'coordinator';
 export type PiTitle = 'pi' | 'trialDoctor';
 /** Roles that work under a Principal Investigator. */
 export type TeamRole = 'coordinator';
+
+/** Every cancer type a trial row recruits for — `cancerTypes` on multi-type submitted trials,
+ * otherwise just `cancerType`. */
+export function cancerTypesOf(r: Pick<TrialSite, 'cancerType' | 'cancerTypes'>): string[] {
+  return r.cancerTypes?.length ? r.cancerTypes : [r.cancerType];
+}
 export const ROLE_LABEL: Record<string, string> = {
   doctor: 'Principal Investigator',
   coordinator: 'Trial Coordinator',
@@ -149,10 +162,21 @@ export interface UserProfile {
   /** Approval status: 'pending' | 'approved' | 'rejected'.
    * Doctors are approved by Admin; Coordinators are approved by their doctor. */
   status?: ApprovalStatus;
-  /** Team-member (coordinator / trial team doctor) fields: the PI they work under. */
+  /** Team-member (coordinator / trial team doctor) fields: the PI they work under. For someone who
+   * works under several PIs these hold the first one (older accounts only ever have these). */
   requestedDoctorEmail?: string;
   requestedDoctorName?: string;
   doctorUid?: string | null;
+  /** Every PI this person asked to work under (lower-cased emails) — each one approves or revokes
+   * them independently. A coordinator can manage several consultants' trials. */
+  requestedDoctorEmails?: string[];
+  /** Display names for `requestedDoctorEmails`, keyed by lower-cased email. */
+  requestedDoctorNames?: Record<string, string>;
+  /** PIs who have approved this person (and not revoked them). `status` is 'approved' while this
+   * is non-empty. Trial Team Doctors linked to PIs use it too. */
+  piUids?: string[];
+  /** PIs who rejected or revoked this person — kept so that PI's list shows it. */
+  rejectedPiUids?: string[];
   /** PIs: who verified this account — TrialWiz admin, or an already-verified PI at the same hospital. */
   authorizedByUid?: string;
   authorizedByName?: string;
@@ -277,6 +301,8 @@ export interface ClosedTrial {
   closedByUid: string;
   closedByName: string;
   closedByEmail: string;
+  /** The PI whose team the site belongs to — anyone on that team may reopen it. */
+  teamPiUid?: string;
   closedAt: unknown;
 }
 
@@ -289,7 +315,8 @@ export type AuditAction =
   | 'account_edited'
   | 'account_deleted'
   | 'accounts_merged'
-  | 'trial_edited';
+  | 'trial_edited'
+  | 'hospital_changed';
 
 /** One approve/reject decision on a trial coordinator, at `teamApprovals/{id}` —
  * append-only record of which PI (or admin) approved which team member, and when. */
@@ -298,8 +325,9 @@ export interface TeamApproval {
   memberUid: string;
   memberName: string;
   memberEmail: string;
-  memberRole: TeamRole;
-  decision: 'approved' | 'rejected';
+  memberRole: TeamRole | 'trialDoctor';
+  /** 'revoked' = a PI removed someone they had approved earlier. */
+  decision: 'approved' | 'rejected' | 'revoked';
   /** The PI the member works under (for admin-created members, the PI the admin picked). */
   piUid: string;
   piName: string;

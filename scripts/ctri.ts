@@ -1,7 +1,7 @@
 import { detectLineOfTherapy, detectMetastatic } from '../src/api/clinicalTrials';
 import { classifyCancerType } from '../src/data/cancerTaxonomy';
-import { CITIES } from '../src/data/cities';
 import type { RegistryTrialDoc } from '../src/types';
+import { normalizeStudySites } from '../src/utils/siteNormalize';
 
 /** Minimal RFC 4180 parser: quoted fields, escaped `""`, commas/newlines inside quotes, BOM. */
 export function parseCsv(text: string): Record<string, string>[] {
@@ -47,32 +47,6 @@ const TUMOUR_GROUP_FALLBACK: Record<string, string> = {
   'Sarcoma & bone': 'Sarcoma',
 };
 
-/** CTRI's "City / state" uses district names; map the common ones onto the city table. */
-const CITY_ALIASES: Record<string, string> = {
-  bangalore: 'Bengaluru',
-  'mumbai (suburban)': 'Mumbai',
-  ahmadabad: 'Ahmedabad',
-  south: 'Delhi',
-  'south west': 'Delhi',
-  'north west': 'Delhi',
-  east: 'Delhi',
-  north: 'Delhi',
-  central: 'Delhi',
-  kamrup: 'Guwahati',
-  khordha: 'Bhubaneswar',
-  'dakshina kannada': 'Mangaluru',
-  mysore: 'Mysuru',
-  'navi mumbai': 'Navi Mumbai',
-};
-
-function cityCoords(city: string, state: string): [number, number] | undefined {
-  const key = city.toLowerCase();
-  // "Raigarh, Maharashtra" is the Kharghar/Navi Mumbai district (ACTREC), not Raigarh, Chhattisgarh.
-  const name =
-    key === 'raigarh' && /maharashtra/i.test(state) ? 'Navi Mumbai' : CITY_ALIASES[key] ?? Object.keys(CITIES).find((c) => c.toLowerCase() === key);
-  return name ? CITIES[name] : undefined;
-}
-
 /** "C509- Malignant neoplasm of breast of unspecified site" → "Malignant neoplasm of breast of unspecified site". */
 function cleanCondition(c: string): string {
   return c.replace(/^[A-Z]\d[\dA-Z]*(-[A-Z]?\d+)?-\s*/, '').replace(/^null-\s*/, '').trim();
@@ -117,20 +91,24 @@ export function ctriRowToDoc(r: Record<string, string>, syncedAt: string): Regis
   const facetText = [titles, r['Intervention']].join(' \n ');
 
   const [rawCity = '', rawState = ''] = r['City / state'].split(/,\s*/);
-  const city = /^\d+$/.test(rawCity) ? '' : rawCity;
-  const coords = cityCoords(city, rawState);
   const enrollment = Number.parseInt(r['Target sample size'], 10);
 
-  const site: RegistryTrialDoc['sites'][number] = {
-    key: `${id}__0`,
-    facility: r['Institution'] || r['Primary sponsor'] || 'Study site',
-    city,
-    ...(rawState && { state: rawState }),
-    ...(coords && { lat: coords[0], lon: coords[1] }),
-    ...(r['PI / scientific contact'] && { contactName: r['PI / scientific contact'] }),
-    ...(r['PI phone'] && { contactPhone: r['PI phone'] }),
-    ...(r['PI email'] && { contactEmail: r['PI email'] }),
-  };
+  // The city cell is often wrong and the institution cell is sometimes the sponsor, a CRO or a
+  // form label; siteNormalize fixes both, using the PI address as location evidence.
+  const sites = normalizeStudySites(
+    [
+      {
+        key: `${id}__0`,
+        facility: r['Institution'] || r['Primary sponsor'] || 'Study site',
+        city: /^\d+$/.test(rawCity) ? '' : rawCity,
+        ...(rawState && { state: rawState }),
+        ...(r['PI / scientific contact'] && { contactName: r['PI / scientific contact'] }),
+        ...(r['PI phone'] && { contactPhone: r['PI phone'] }),
+        ...(r['PI email'] && { contactEmail: r['PI email'] }),
+      } as RegistryTrialDoc['sites'][number],
+    ],
+    { source: 'ctri', address: r['PI address'], sponsor: r['Primary sponsor'] },
+  );
 
   const startDate = ddmmyyyy(r['First enrolment']);
   return {
@@ -149,7 +127,7 @@ export function ctriRowToDoc(r: Record<string, string>, syncedAt: string): Regis
     studyType: STUDY_TYPE[r['Study type']] ?? r['Study type'].toUpperCase(),
     ...(Number.isFinite(enrollment) && { enrollmentCount: enrollment }),
     ...(startDate && { startDate }),
-    sites: [site],
+    sites,
     ctri: {
       scientificTitle: r['Scientific title'],
       category: r['Category'],

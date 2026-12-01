@@ -4,6 +4,7 @@ import { SpecializationOptions } from '../../components/SpecializationOptions';
 import type { AuditActor } from '../../services/audit';
 import { createAccountByAdmin, type NewAccountRole } from '../../services/profiles';
 import type { UserProfile } from '../../types';
+import { PiPicker } from '../../components/PiPicker';
 import './Admin.css';
 
 const ROLE_OPTIONS: Array<{ key: NewAccountRole; label: string }> = [
@@ -35,11 +36,11 @@ export function CreateAccountModal({ admin, approvedPis, onClose, onCreated }: P
   const [facility, setFacility] = useState('');
   const [city, setCity] = useState('');
   const [stateField, setStateField] = useState('');
-  const [supervisorUid, setSupervisorUid] = useState('');
+  const [supervisors, setSupervisors] = useState<UserProfile[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
-  const supervisor = approvedPis.find((d) => d.uid === supervisorUid);
+  const supervisor = supervisors[0];
   /** Works under a PI. */
   const isTeam = role === 'coordinator';
   /** PI or Trial Team Doctor — same account and features, different label. */
@@ -69,7 +70,7 @@ export function CreateAccountModal({ admin, approvedPis, onClose, onCreated }: P
         facility,
         city,
         state: stateField,
-        supervisor,
+        supervisors,
         admin,
         specialization: twoPhones ? specialization : undefined,
         phones: twoPhones ? { publicPhone, phone: privatePhone } : { phone: privatePhone },
@@ -127,25 +128,11 @@ export function CreateAccountModal({ admin, approvedPis, onClose, onCreated }: P
               <label htmlFor="acct-supervisor">
                 Works under (Principal Investigator) <span className="req">*</span>
               </label>
+              <span className="field-hint">Add several if they coordinate for more than one consultant.</span>
               {approvedPis.length === 0 ? (
                 <div className="sup">Create and approve a Principal Investigator first.</div>
               ) : (
-                <select
-                  id="acct-supervisor"
-                  className="claim-select"
-                  value={supervisorUid}
-                  onChange={(e) => setSupervisorUid(e.target.value)}
-                  required
-                >
-                  <option value="" disabled>
-                    Select a Principal Investigator…
-                  </option>
-                  {approvedPis.map((d) => (
-                    <option key={d.uid} value={d.uid}>
-                      {d.name} — {d.facility || 'no hospital'} ({d.email})
-                    </option>
-                  ))}
-                </select>
+                <PiPicker id="acct-supervisor" value={supervisors} onChange={setSupervisors} />
               )}
             </div>
           )}

@@ -21,6 +21,7 @@ import { ADDED_SITES_COLLECTION } from './addedSites';
 import type { AuditActor } from './audit';
 import { CLAIM_PRIVATE_COLLECTION, CLAIMS_COLLECTION } from './trialClaims';
 import { SUBMITTED_TRIALS_COLLECTION } from './trialSubmissions';
+import { approvedPiUids, replacePiPatch, requestedPiEmails } from '../utils/team';
 
 export const MERGE_REQUESTS_COLLECTION = 'mergeRequests';
 const USERS = 'users';
@@ -50,7 +51,7 @@ async function ids(col: string, field: string, value: string) {
 
 async function gather(dup: UserProfile) {
   const email = dup.email.trim().toLowerCase();
-  const [claims, teamClaims, submitted, teamSubmitted, piSubmitted, sites, teamSites, linked, named, privates] = await Promise.all([
+  const [claims, teamClaims, submitted, teamSubmitted, piSubmitted, sites, teamSites, linked, named, privates, namedMany, approvedBy] = await Promise.all([
     ids(CLAIMS_COLLECTION, 'claimedByUid', dup.uid),
     ids(CLAIMS_COLLECTION, 'teamPiUid', dup.uid),
     ids(SUBMITTED_TRIALS_COLLECTION, 'submittedBy', dup.uid),
@@ -61,15 +62,21 @@ async function gather(dup: UserProfile) {
     ids(USERS, 'doctorUid', dup.uid),
     dup.role === 'doctor' ? ids(USERS, 'requestedDoctorEmail', email) : Promise.resolve([]),
     ids(CLAIM_PRIVATE_COLLECTION, 'ownerUid', dup.uid),
+    dup.role === 'doctor'
+      ? getDocs(query(collection(requireDb(), USERS), where('requestedDoctorEmails', 'array-contains', email))).then((s) => s.docs)
+      : Promise.resolve([]),
+    dup.role === 'doctor'
+      ? getDocs(query(collection(requireDb(), USERS), where('piUids', 'array-contains', dup.uid))).then((s) => s.docs)
+      : Promise.resolve([]),
   ]);
   const own = (docs: typeof claims) => new Set(docs.map((d) => d.id));
   const ownClaims = own(claims);
   const ownSubmitted = own(submitted);
   const ownSites = own(sites);
   const coordinators = new Map<string, UserProfile>();
-  for (const d of [...linked, ...named]) {
+  for (const d of [...linked, ...named, ...namedMany, ...approvedBy]) {
     const p = d.data() as UserProfile;
-    if (p.role === 'coordinator' && p.uid !== dup.uid) coordinators.set(p.uid, p);
+    if ((p.role === 'coordinator' || p.role === 'doctor') && p.uid !== dup.uid) coordinators.set(p.uid, p);
   }
   return {
     claims,
@@ -177,14 +184,10 @@ export async function mergeAccountsByAdmin(
   const keepApprovedPi = keepIsPi && (keep.status === 'approved' || dup.status === 'approved');
   for (const c of g.coordinators) {
     const ref = doc(firestore, USERS, c.uid);
+    if (c.uid === keep.uid) continue;
     if (keepIsPi) {
-      const stayApproved = keepApprovedPi && c.status === 'approved';
-      w.update(ref, {
-        requestedDoctorEmail: keep.email.trim().toLowerCase(),
-        requestedDoctorName: keep.name,
-        doctorUid: stayApproved ? keep.uid : null,
-        status: stayApproved ? 'approved' : c.status === 'rejected' ? 'rejected' : 'pending',
-      });
+      const stayApproved = keepApprovedPi && approvedPiUids(c).includes(dup.uid);
+      w.update(ref, replacePiPatch(c, dup, keep, keepApprovedPi));
       if (stayApproved) {
         const log = doc(collection(firestore, 'teamApprovals'));
         w.set(log, {
@@ -192,7 +195,7 @@ export async function mergeAccountsByAdmin(
           memberUid: c.uid,
           memberName: c.name,
           memberEmail: c.email,
-          memberRole: 'coordinator',
+          memberRole: c.role === 'doctor' ? 'trialDoctor' : 'coordinator',
           decision: 'approved',
           piUid: keep.uid,
           piName: keep.name,
@@ -205,7 +208,7 @@ export async function mergeAccountsByAdmin(
         });
       }
     } else {
-      w.update(ref, { status: 'pending', doctorUid: null });
+      w.update(ref, replacePiPatch(c, dup));
     }
   }
 
@@ -226,12 +229,18 @@ export async function mergeAccountsByAdmin(
       authorizedAt: dup.authorizedAt ?? serverTimestamp(),
     });
   }
-  if (keep.role === 'coordinator' && dup.role === 'coordinator' && dup.status === 'approved' && keep.status !== 'approved') {
+  // Two coordinator accounts: the kept one works for every PI either of them was approved by / asked.
+  if (keep.role === 'coordinator' && dup.role === 'coordinator') {
+    const pis = [...new Set([...approvedPiUids(keep), ...approvedPiUids(dup)])];
+    const emails = [...new Set([...requestedPiEmails(keep), ...requestedPiEmails(dup)])];
     Object.assign(patch, {
-      status: 'approved',
-      doctorUid: dup.doctorUid ?? null,
-      requestedDoctorEmail: dup.requestedDoctorEmail ?? '',
-      requestedDoctorName: dup.requestedDoctorName ?? '',
+      piUids: pis,
+      requestedDoctorEmails: emails,
+      requestedDoctorNames: { ...(dup.requestedDoctorNames ?? {}), ...(keep.requestedDoctorNames ?? {}) },
+      requestedDoctorEmail: keep.requestedDoctorEmail || emails[0] || '',
+      requestedDoctorName: keep.requestedDoctorName || dup.requestedDoctorName || '',
+      doctorUid: keep.doctorUid && pis.includes(keep.doctorUid) ? keep.doctorUid : (pis[0] ?? null),
+      ...(pis.length ? { status: 'approved' } : {}),
     });
   }
   w.update(doc(firestore, USERS, keep.uid), patch);

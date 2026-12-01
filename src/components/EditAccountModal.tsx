@@ -21,12 +21,14 @@ interface Props {
   onDelete?: () => void;
   /** Admin: merge this account with another one of the same person's. */
   onMerge?: () => void;
+  /** Admin: make this account a Trial Coordinator under one or more PIs. */
+  onChangeRole?: () => void;
 }
 
 
 
 /** Edit an account's name, hospital, location, specialization and phone numbers. */
-export function EditAccountModal({ account, mode, admin, onClose, onSaved, onDelete, onMerge }: Props) {
+export function EditAccountModal({ account, mode, admin, onClose, onSaved, onDelete, onMerge, onChangeRole }: Props) {
   const [name, setName] = useState(account.name ?? '');
   const [facility, setFacility] = useState(account.facility ?? '');
   const [city, setCity] = useState(account.city ?? '');
@@ -67,8 +69,10 @@ export function EditAccountModal({ account, mode, admin, onClose, onSaved, onDel
   // PIs and doctors have a clinical specialization and a public phone; follows the type picker.
   const clinician = account.role === 'doctor' || (account.role === 'user' && userType === 'doctor');
   const hasHospital = account.role !== 'user' && account.role !== 'admin';
-  // firestore.rules: a verified PI's hospital decides which PIs they may authorize — admin-only.
-  const hospitalLocked = mode === 'self' && account.role === 'doctor' && account.status === 'approved';
+  // A verified PI may move hospital themselves; the move is recorded in the audit trail.
+  const hospitalLocked = false;
+  const piMovingHospital =
+    mode === 'self' && account.role === 'doctor' && account.status === 'approved' && facility.trim() !== (account.facility ?? '').trim();
   const canSave = !busy && loadedPhones !== null && name.trim().length > 0 && (!hasHospital || account.role !== 'doctor' || facility.trim().length > 0);
 
   async function submit(e: React.FormEvent) {
@@ -113,6 +117,9 @@ export function EditAccountModal({ account, mode, admin, onClose, onSaved, onDel
             <p className="claim-sub">
               {accountLabel(account)} · {account.email}
             </p>
+            {(account.mergedEmails ?? []).length > 0 && (
+              <p className="claim-sub">Secondary email(s), merged in: {(account.mergedEmails ?? []).join(', ')}</p>
+            )}
           </div>
           <button className="claim-close-btn" onClick={onClose} type="button" aria-label="Close">
             ✕
@@ -173,10 +180,10 @@ export function EditAccountModal({ account, mode, admin, onClose, onSaved, onDel
                 <label htmlFor="edit-facility">
                   Hospital / Institution {account.role === 'doctor' && <span className="req">*</span>}
                 </label>
-                {hospitalLocked && (
+                {piMovingHospital && (
                   <span className="field-hint">
-                    A verified Principal Investigator's hospital can only be changed by TrialWiz admin — contact admin to
-                    move hospitals.
+                    Moving hospital: your claimed trials stay yours, and from now on you can verify Principal Investigators
+                    at the new hospital. TrialWiz admin is notified of the change.
                   </span>
                 )}
                 {mode === 'admin' && account.role === 'doctor' && account.status === 'approved' && (
@@ -278,6 +285,11 @@ export function EditAccountModal({ account, mode, admin, onClose, onSaved, onDel
               >
                 👁 View as
               </a>
+            )}
+            {mode === 'admin' && onChangeRole && (
+              <button type="button" className="btn" onClick={onChangeRole} disabled={busy} title="Place this person under one or more PIs as a Trial Coordinator">
+                ⇢ Make Trial Coordinator…
+              </button>
             )}
             {mode === 'admin' && onMerge && account.role !== 'admin' && (
               <button type="button" className="btn" onClick={onMerge} disabled={busy} title="Same person registered twice with different emails">

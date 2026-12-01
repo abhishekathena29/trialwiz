@@ -10,6 +10,7 @@ import { DoctorDashboard } from './DoctorDashboard';
 import './Portal.css';
 import { PortalHeader } from './PortalHeader';
 import { ViewAsApp } from './ViewAsApp';
+import { mustChangeThisSession } from '../../utils/passwordPolicy';
 
 function SetupNotice() {
   return (
@@ -75,7 +76,7 @@ export function PortalApp() {
   if (viewAs) return <ViewAsApp admin={user} uid={viewAs} />;
   if (profileLoading) return <Loading />;
   // Signed in with a shared starting password: choose their own before anything else.
-  if (profile?.mustChangePassword) {
+  if (profile?.mustChangePassword || mustChangeThisSession(user.uid)) {
     return (
       <div className="tw-admin">
         <PortalHeader />

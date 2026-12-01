@@ -1,7 +1,7 @@
 import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { RegistryTrialDoc, TrialSite } from '../types';
-import { expandRegistryTrial } from '../utils/registryDocs';
+import { expandRegistryTrial, normalizeRegistryDoc } from '../utils/registryDocs';
 
 export const REGISTRY_TRIALS_COLLECTION = 'registryTrials';
 
@@ -17,5 +17,6 @@ export async function fetchRegistryTrials(): Promise<TrialSite[]> {
   return snap.docs
     .map((d) => d.data() as RegistryTrialDoc)
     .filter((d) => !(d.ctri?.category && HIDDEN_CTRI_CATEGORIES.has(d.ctri.category)))
+    .map(normalizeRegistryDoc)
     .flatMap(expandRegistryTrial);
 }

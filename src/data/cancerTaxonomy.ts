@@ -65,6 +65,20 @@ export const groupOf = (cancerType: string, customCategory?: string): CancerGrou
   return 'solid';
 };
 
+/** Every group a trial row recruits for — several for a hospital-submitted trial that spans
+ * categories (e.g. paediatric + haematology + solid tumours). */
+export function groupsOf(r: {
+  cancerType: string;
+  cancerCategory?: string;
+  cancerTypes?: string[];
+  cancerCategories?: string[];
+}): CancerGroup[] {
+  const out = new Set<CancerGroup>([groupOf(r.cancerType, r.cancerCategory)]);
+  for (const c of r.cancerCategories ?? []) if (c === 'solid' || c === 'blood' || c === 'pediatric') out.add(c);
+  for (const t of r.cancerTypes ?? []) out.add(groupOf(t));
+  return [...out];
+}
+
 /** Ordered keyword rules; first match wins. Order matters (e.g. head&neck before oral). */
 const RULES: Array<[string, RegExp]> = [
   ['Neuroblastoma', /neuroblastoma/i],

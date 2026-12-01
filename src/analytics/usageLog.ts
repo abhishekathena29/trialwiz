@@ -1,5 +1,6 @@
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
+import { isAnalyticsExcluded } from './exclude';
 
 export const USAGE_LOG_COLLECTION = 'usageEvents';
 
@@ -11,6 +12,7 @@ export type UsageEventType = 'search' | 'browse' | 'location' | 'click' | 'signu
  */
 export function logUsage(type: UsageEventType, label: string, meta?: string): void {
   if (!db) return; // Firebase not configured yet — see README
+  if (isAnalyticsExcluded()) return; // an admin's device — see exclude.ts
   addDoc(collection(db, USAGE_LOG_COLLECTION), {
     type,
     label: (label || '').slice(0, 200),

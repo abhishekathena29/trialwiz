@@ -10,6 +10,7 @@ import {
 } from '../../services/trialClaims';
 import { ROLE_LABEL, accountLabel, type ClaimPrivateContact, type ContactVisibility, type TrialClaim, type UserProfile } from '../../types';
 import type { GroupedTrial, TrialLocation } from '../../utils/groupTrials';
+import { siteMatchesInvestigator } from '../../utils/piMatch';
 import './Portal.css';
 
 function siteLabel(site: TrialLocation): string {
@@ -51,6 +52,8 @@ interface Props {
   defaultPhone?: string;
   /** The claimant's own personal (non-public) phone/email for this claim, if any. */
   privateContact?: ClaimPrivateContact;
+  /** Coordinators working for several PIs: the PIs to choose from — the claim joins that PI's team. */
+  teamPis?: UserProfile[];
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: () => void;
@@ -65,10 +68,21 @@ export function ClaimTrialModal({
   savedPhones = [],
   defaultPhone = '',
   privateContact,
+  teamPis = [],
   isOpen,
   onClose,
   onSuccess,
 }: Props) {
+  // Which PI's trial team a new claim belongs to (coordinators under several PIs choose): default to
+  // the PI the registry lists at one of this study's sites, else the first.
+  const [teamPiChoice, setTeamPiChoice] = useState<string>(
+    () =>
+      existingClaim?.teamPiUid ??
+      teamPis.find((p) => trial.sites.some((s) => siteMatchesInvestigator(s, p)))?.uid ??
+      teamPis[0]?.uid ??
+      '',
+  );
+  const choosePi = !existingClaim && profile.role === 'coordinator' && teamPis.length > 1;
   function claimedByOther(site: TrialLocation): TrialClaim | undefined {
     return allClaims.find((c) => c.id !== existingClaim?.id && claimMatchesSite(c, trial.nctId, site));
   }
@@ -195,7 +209,7 @@ export function ClaimTrialModal({
         claimedByRole: profile.role === 'doctor' ? 'doctor' : 'coordinator',
         claimedByTitle: accountLabel(profile),
         claimedByEmail: profile.email,
-        teamPiUid: existingClaim?.teamPiUid ?? teamPiUidOf(profile),
+        teamPiUid: existingClaim?.teamPiUid ?? teamPiUidOf(profile, teamPiChoice),
         // Personal fields are left blank on the public doc; public pages then fall back to the
         // registry's own site contact.
         contactPhone: phoneVisibility === 'public' ? resolvedPhone : '',
@@ -330,6 +344,26 @@ export function ClaimTrialModal({
               </select>
             )}
           </div>
+
+          {choosePi && (
+            <div className="form-group">
+              <label htmlFor="claim-team-pi">
+                Principal Investigator for this trial <span className="req">*</span>
+              </label>
+              <span className="field-hint">
+                You work with more than one consultant — the claim joins this PI's trial team, so they and their
+                coordinators can manage and close it.
+              </span>
+              <select id="claim-team-pi" className="claim-select" value={teamPiChoice} onChange={(e) => setTeamPiChoice(e.target.value)}>
+                {teamPis.map((p) => (
+                  <option key={p.uid} value={p.uid}>
+                    {p.name}
+                    {p.facility ? ` — ${p.facility}` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Hospital — always the one the PI/coordinator is registered with */}
           <div className="form-group">

@@ -52,7 +52,7 @@ function formatDate(d: string | undefined): string {
 
 function LocationCard({ site, label, nctId }: { site: TrialLocation; label: string; nctId: string }) {
   const { getClaim } = useTrialClaims();
-  const claim = getClaim(nctId, site.facility);
+  const claim = getClaim(nctId, site.facility, site.city);
   const phone = claim?.contactPhone || site.contactPhone;
   const email = claim?.contactEmail || site.contactEmail;
   const contactName = claim?.contactName || site.contactName;
@@ -119,7 +119,7 @@ export function TrialDetail({ trial, onBack, isFavorite, onToggleFavorite }: Pro
   const { getClaim } = useTrialClaims();
   const primary = trial.sites[0];
   const otherSites = trial.sites.slice(1);
-  const primaryPhone = (primary && getClaim(trial.nctId, primary.facility)?.contactPhone) || primary?.contactPhone;
+  const primaryPhone = (primary && getClaim(trial.nctId, primary.facility, primary.city)?.contactPhone) || primary?.contactPhone;
   const { inclusion, exclusion } = parseEligibility(trial.eligibilityCriteria);
   // Saved-trial snapshots and pre-CTRI cached rows carry no registryUrl; NCT ids are derivable.
   const registryUrl = trial.registryUrl ?? (/^NCT\d/.test(trial.nctId) ? `https://clinicaltrials.gov/study/${trial.nctId}` : undefined);

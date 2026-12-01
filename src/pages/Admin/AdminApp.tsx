@@ -7,6 +7,8 @@ import { auth, db, firebaseConfigured } from '../../firebase';
 import './Admin.css';
 import { AdminDashboard } from './AdminDashboard';
 import { AdminHeader } from './AdminHeader';
+import { ChangePasswordModal } from '../../components/ChangePasswordModal';
+import { mustChangeThisSession } from '../../utils/passwordPolicy';
 
 type AuthState = 'checking' | 'signed-out' | 'not-admin' | 'admin';
 
@@ -48,6 +50,7 @@ function SetupNotice() {
 }
 
 export function AdminApp() {
+  const [pwChanged, setPwChanged] = useState(false);
   const [state, setState] = useState<AuthState>('checking');
   const [user, setUser] = useState<User | null>(null);
 
@@ -100,6 +103,14 @@ export function AdminApp() {
             </button>
           </div>
         </div>
+      </div>
+    );
+  }
+  if (user && mustChangeThisSession(user.uid) && !pwChanged) {
+    return (
+      <div className="tw-admin">
+        <AdminHeader />
+        <ChangePasswordModal user={user} forced onClose={() => setPwChanged(true)} />
       </div>
     );
   }

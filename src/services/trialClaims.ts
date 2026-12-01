@@ -12,6 +12,7 @@ import {
 import { db } from '../firebase';
 import type { ClaimPrivateContact, TrialClaim } from '../types';
 import { trialDocId } from '../utils/registryDocs';
+import { sameSite } from '../utils/siteNormalize';
 
 export const CLAIMS_COLLECTION = 'trialClaims';
 /** Owner-only store for claim contact details the PI chose to keep personal (not public). */
@@ -41,8 +42,10 @@ export function claimMatchesSite(
   nctId: string,
   site: { facility: string; city?: string },
 ): boolean {
-  if (claim.nctId !== nctId || norm(claim.facility) !== norm(site.facility)) return false;
-  return !claim.city || !site.city || norm(claim.city) === norm(site.city);
+  if (claim.nctId !== nctId) return false;
+  if (norm(claim.facility) === norm(site.facility)) return !claim.city || !site.city || norm(claim.city) === norm(site.city);
+  // Claimed under the registry's old spelling of the site (before clean-up)?
+  return sameSite(claim, site);
 }
 
 function stripUndefined<T extends object>(obj: T): T {
@@ -84,6 +87,26 @@ export async function updateClaimAsTeammate(claimId: string, edit: TeammateClaim
   const patch: Record<string, unknown> = { updatedAt: serverTimestamp(), updatedByName: editorName };
   for (const [k, v] of Object.entries(edit)) patch[k] = typeof v === 'string' ? v.trim() : '';
   await updateDoc(doc(firestore, CLAIMS_COLLECTION, claimId), patch);
+}
+
+/**
+ * Someone on the claiming PI's team takes over a teammate's claim — e.g. the coordinator who
+ * claimed it has left and their replacement now runs the trial. The claim stays with the same
+ * PI's team (firestore.rules forbid moving it to another team); its contact becomes the new owner.
+ */
+export async function takeOverClaim(
+  claim: TrialClaim,
+  me: Pick<TrialClaim, 'claimedByUid' | 'claimedByName' | 'claimedByEmail' | 'claimedByRole' | 'claimedByTitle'>,
+): Promise<void> {
+  const firestore = requireDb();
+  await updateDoc(doc(firestore, CLAIMS_COLLECTION, claim.id), {
+    ...me,
+    // A claimant's personal (non-public) contact can't be carried over — it was theirs alone.
+    ...(claim.phoneVisibility === 'personal' ? { phoneVisibility: 'public' } : {}),
+    ...(claim.emailVisibility === 'personal' ? { emailVisibility: 'public', contactEmail: me.claimedByEmail } : {}),
+    updatedAt: serverTimestamp(),
+    updatedByName: me.claimedByName,
+  });
 }
 
 export async function unclaimTrial(claimId: string): Promise<void> {

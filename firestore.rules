@@ -50,7 +50,10 @@ service cloud.firestore {
       allow read: if resource.data.role == 'doctor' || (request.auth != null && (
         request.auth.uid == uid ||
         isAdmin() ||
-        (resource.data.role == 'coordinator' && resource.data.requestedDoctorEmail == request.auth.token.email)
+        (resource.data.role == 'coordinator' && (
+          namedMe(resource.data) ||
+          request.auth.uid in resource.data.get('piUids', []) ||
+          resource.data.get('doctorUid', null) == request.auth.uid))
       ));
       allow create: if request.auth != null && (isValidProfileCreate(uid, request.resource.data) || isAdmin());
       allow update: if isAdmin() || isSelfProfileUpdate(uid, request.resource.data) || isDoctorApproval(request.resource.data) ||
@@ -73,7 +76,8 @@ service cloud.firestore {
       allow update: if isAdmin() || (request.auth != null &&
         request.resource.data.submittedBy == resource.data.submittedBy &&
         request.resource.data.nctId == resource.data.nctId &&
-        (resource.data.submittedBy == request.auth.uid || sameTeamAs(resource.data.submittedBy)));
+        (resource.data.submittedBy == request.auth.uid || sameTeamAs(resource.data.submittedBy) ||
+         onMyTeam(resource.data.get('teamPiUid', resource.data.get('doctorUid', null)))));
       allow delete: if isAdmin();
     }
 
@@ -91,14 +95,20 @@ service cloud.firestore {
       allow create: if (isApprovedDoctor() || isApprovedTeamMember() || isAdmin()) &&
         request.resource.data.claimedByUid == request.auth.uid;
       // The claimant, anyone on the same PI's team (to keep contact details current), or an admin.
-      // A teammate's edit can't move the claim to someone else.
+      // The team is the claim's `teamPiUid`, so a claim stays the team's after its claimant leaves.
+      // A teammate's edit can't move the claim to someone else — except to themselves ("take over"
+      // a claim from a teammate who left), and never to another team.
       allow update: if isAdmin() || (request.auth != null && (
         resource.data.claimedByUid == request.auth.uid ||
-        (request.resource.data.claimedByUid == resource.data.claimedByUid &&
-         request.resource.data.nctId == resource.data.nctId &&
+        (request.resource.data.nctId == resource.data.nctId &&
          request.resource.data.facility == resource.data.facility &&
-         sameTeamAs(resource.data.claimedByUid))));
-      allow delete: if (request.auth != null && resource.data.claimedByUid == request.auth.uid) || isAdmin();
+         (request.resource.data.get('teamPiUid', null) == resource.data.get('teamPiUid', null) ||
+          resource.data.get('teamPiUid', null) == null) &&
+         (request.resource.data.claimedByUid == resource.data.claimedByUid ||
+          request.resource.data.claimedByUid == request.auth.uid) &&
+         (sameTeamAs(resource.data.claimedByUid) || onMyTeam(resource.data.get('teamPiUid', null))))));
+      allow delete: if isAdmin() || (request.auth != null && (
+        resource.data.claimedByUid == request.auth.uid || onMyTeam(resource.data.get('teamPiUid', null))));
     }
 
     // Owner-only store for a claim's contact phone/email that the PI chose to keep personal
@@ -125,8 +135,10 @@ service cloud.firestore {
     //  - an admin: any site (doc id = the claim id, or a `site__…` id for an unclaimed site);
     //  - an approved Principal Investigator: a claimed site — claimed by them, by a coordinator they
     //    approved, or at their hospital (doc id = the claim id);
+    //  - anyone on the claiming team (the claim's PI and every coordinator approved under that PI),
+    //    even when the person who claimed it has since left (doc id = the claim id);
     //  - whoever submitted a TW- trial, or their PI's team (doc id = `sub__<nctId>`).
-    // Whoever closed it, or an admin, may reopen (delete).
+    // Whoever closed it, anyone on that site's team, or an admin, may reopen (delete).
     match /closedTrials/{claimId} {
       allow read: if true;
       allow create: if request.auth != null &&
@@ -134,9 +146,11 @@ service cloud.firestore {
         request.resource.data.claimId == claimId && (
           isAdmin() ||
           (isApprovedDoctor() && piMayCloseClaim(claimId)) ||
+          ((isApprovedDoctor() || isApprovedTeamMember()) && teamMayCloseClaim(claimId)) ||
           creatorMayCloseSubmitted(claimId, request.resource.data));
       allow update: if false;
-      allow delete: if isAdmin() || (request.auth != null && resource.data.closedByUid == request.auth.uid);
+      allow delete: if isAdmin() || (request.auth != null && (
+        resource.data.closedByUid == request.auth.uid || onMyTeam(resource.data.get('teamPiUid', null))));
     }
 
     // Requests to merge two accounts of the same person (different emails). The account being kept
@@ -180,14 +194,17 @@ service cloud.firestore {
         request.resource.data.nctId == resource.data.nctId &&
         request.resource.data.addedByUid == resource.data.addedByUid &&
         request.resource.data.facility is string && request.resource.data.facility.size() > 0 &&
-        (resource.data.addedByUid == request.auth.uid || sameTeamAs(resource.data.addedByUid)));
+        (resource.data.addedByUid == request.auth.uid || sameTeamAs(resource.data.addedByUid) ||
+         onMyTeam(resource.data.get('teamPiUid', null))));
       allow delete: if isAdmin() || (request.auth != null &&
-        (resource.data.addedByUid == request.auth.uid || sameTeamAs(resource.data.addedByUid)));
+        (resource.data.addedByUid == request.auth.uid || sameTeamAs(resource.data.addedByUid) ||
+         onMyTeam(resource.data.get('teamPiUid', null))));
     }
 
-    // Append-only log of PI decisions on coordinators — who approved whom.
-    // Written in the same batch as the status change it records (checked via getAfter). Admins
-    // read everything; a PI reads their own team's entries; a member reads their own.
+    // Append-only log of PI decisions on coordinators and linked Trial Team Doctors — who approved
+    // (or rejected / revoked) whom. Written in the same batch as the profile change it records
+    // (checked via getAfter). Admins read everything; a PI reads their own team's entries; a member
+    // reads their own.
     match /teamApprovals/{id} {
       allow read: if isAdmin() || (request.auth != null && (
         resource.data.piUid == request.auth.uid ||
@@ -196,15 +213,15 @@ service cloud.firestore {
       allow create: if request.auth != null &&
         request.resource.data.id == id &&
         request.resource.data.decidedByUid == request.auth.uid &&
-        request.resource.data.decision in ['approved', 'rejected'] &&
-        request.resource.data.memberRole == 'coordinator' &&
+        request.resource.data.decision in ['approved', 'rejected', 'revoked'] &&
+        request.resource.data.memberRole in ['coordinator', 'trialDoctor'] &&
         request.resource.data.decidedAt == request.time &&
         ((isAdmin() && request.resource.data.decidedByRole == 'admin') ||
          (isApprovedDoctor() &&
           request.resource.data.decidedByRole == 'pi' &&
           request.resource.data.piUid == request.auth.uid &&
-          getAfter(/databases/$(database)/documents/users/$(request.resource.data.memberUid)).data.requestedDoctorEmail == request.auth.token.email &&
-          getAfter(/databases/$(database)/documents/users/$(request.resource.data.memberUid)).data.status == request.resource.data.decision));
+          teamDecisionMatches(getAfter(/databases/$(database)/documents/users/$(request.resource.data.memberUid)).data,
+                              request.resource.data.decision)));
       allow update, delete: if false;
     }
 
@@ -214,7 +231,7 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow create: if request.auth != null &&
         request.resource.data.actorUid == request.auth.uid &&
-        request.resource.data.action in ['trial_closed', 'trial_reopened', 'role_changed', 'pi_authorized', 'team_member_decided', 'account_edited', 'account_deleted', 'accounts_merged', 'trial_edited'] &&
+        request.resource.data.action in ['trial_closed', 'trial_reopened', 'role_changed', 'pi_authorized', 'team_member_decided', 'account_edited', 'account_deleted', 'accounts_merged', 'trial_edited', 'hospital_changed'] &&
         (!(request.resource.data.action in ['role_changed', 'account_edited', 'account_deleted', 'accounts_merged', 'trial_edited']) || isAdmin()) &&
         request.resource.data.at == request.time;
       allow update, delete: if false;
@@ -236,18 +253,60 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // The PIs whose team a profile is on: the PIs who approved it (`piUids`, plus the older single
+    // `doctorUid`), and a PI's own uid. Only a PI's approval (or an admin) ever adds to these — see
+    // isDoctorApproval and isSelfProfileUpdate.
+    function teamPisOf(p, uid) {
+      let legacy = p.get('doctorUid', null);
+      let approved = p.get('piUids', []);
+      let withLegacy = legacy is string ? approved.concat([legacy]) : approved;
+      return p.role == 'doctor' ? withLegacy.concat([uid]) : withLegacy;
+    }
+
+    function myProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Is the signed-in, approved provider on the team of PI `teamPiUid` (a claim's / trial's /
+    // location's `teamPiUid`)? Works whoever made the item — including someone who has left.
+    function onMyTeam(teamPiUid) {
+      let me = myProfile();
+      return request.auth != null && teamPiUid is string &&
+        me.get('status', '') == 'approved' && me.role in ['doctor', 'coordinator'] &&
+        teamPiUid in teamPisOf(me, request.auth.uid);
+    }
+
     // Is the signed-in user on the same PI's team as `ownerUid`? True when the user works under
-    // that owner, the owner works under the user (a PI and their member), or both work under the
-    // same PI. Only approved accounts count. Team membership is `users/{uid}.doctorUid`, which
-    // only the PI's approval (or an admin) can set — see isSelfProfileUpdate.
+    // that owner, the owner works under the user (a PI and their member), or both work under a
+    // common PI. Only approved accounts count.
     function sameTeamAs(ownerUid) {
-      let me = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let me = myProfile();
       let owner = get(/databases/$(database)/documents/users/$(ownerUid)).data;
-      let myPi = me.get('doctorUid', null);
-      let ownerPi = owner.get('doctorUid', null);
-      return me.get('status', '') == 'approved' && (
-        (me.role == 'coordinator' && myPi != null && (myPi == ownerUid || myPi == ownerPi)) ||
-        (me.role == 'doctor' && ownerPi == request.auth.uid && owner.get('status', '') == 'approved'));
+      let myPis = teamPisOf(me, request.auth.uid);
+      return me.get('status', '') == 'approved' && me.role in ['doctor', 'coordinator'] && (
+        ownerUid in myPis ||
+        (owner.get('status', '') == 'approved' && teamPisOf(owner, ownerUid).hasAny(myPis)));
+    }
+
+    // Did this profile name the signed-in PI as one of the PIs they work under?
+    function namedMe(d) {
+      return d.get('requestedDoctorEmail', '') == request.auth.token.email ||
+        request.auth.token.email in d.get('requestedDoctorEmails', []);
+    }
+
+    // `after` differs from `before` only by the signed-in user's uid (added and/or removed).
+    function changedOnlyByMe(after, before) {
+      return after.toSet().difference(before.toSet()).hasOnly([request.auth.uid]) &&
+        before.toSet().difference(after.toSet()).hasOnly([request.auth.uid]);
+    }
+
+    // The team-approval log entry matches the member's profile after the write.
+    function teamDecisionMatches(member, decision) {
+      return namedMe(member) && (
+        (decision == 'approved' && request.auth.uid in member.get('piUids', [])) ||
+        (decision in ['rejected', 'revoked'] &&
+          request.auth.uid in member.get('rejectedPiUids', []) &&
+          !(request.auth.uid in member.get('piUids', []))));
     }
 
     function myHospitalKey() {
@@ -283,13 +342,25 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(claim.claimedByUid)).data.doctorUid == request.auth.uid);
     }
 
+    // Anyone on the claiming team: the claimant, the claim's PI, and every coordinator approved
+    // under that PI — so a replacement coordinator can close a departed colleague's claim.
+    function teamMayCloseClaim(claimId) {
+      let claimPath = /databases/$(database)/documents/trialClaims/$(claimId);
+      let claim = get(claimPath).data;
+      return exists(claimPath) && (
+        claim.claimedByUid == request.auth.uid ||
+        onMyTeam(claim.get('teamPiUid', null)) ||
+        sameTeamAs(claim.claimedByUid));
+    }
+
     // The creator of a hospital-submitted (TW-) trial — or anyone on their PI's team — closing it.
     function creatorMayCloseSubmitted(claimId, data) {
       let path = /databases/$(database)/documents/submittedTrials/$(data.nctId);
       let t = get(path).data;
       return claimId == 'sub__' + data.nctId && exists(path) &&
         data.facility == t.facility &&
-        (t.submittedBy == request.auth.uid || sameTeamAs(t.submittedBy));
+        (t.submittedBy == request.auth.uid || sameTeamAs(t.submittedBy) ||
+         onMyTeam(t.get('teamPiUid', t.get('doctorUid', null))));
     }
 
     function isAdmin() {
@@ -305,6 +376,7 @@ service cloud.firestore {
          get(/databases/$(database)/documents/deletedAccounts/$(uid)).data.get('allowReuse', false) == true) &&
         data.email is string && data.name is string &&
         !('mergedEmails' in data) && !('mergedFromUids' in data) &&
+        data.get('piUids', []).size() == 0 && !('rejectedPiUids' in data) &&
         data.role in ['user', 'doctor', 'coordinator'] &&
         ((data.role == 'user' && !('status' in data)) ||
          // Self-registered PIs / Trial Team Doctors always start pending — only admin (or a verified
@@ -314,24 +386,28 @@ service cloud.firestore {
           (data.role == 'coordinator' && data.status == 'pending' &&
            data.get('doctorUid', null) == null &&
            data.requestedDoctorEmail is string &&
+           data.get('requestedDoctorEmails', []) is list &&
            data.facility is string && data.city is string));
     }
 
-    // Owner can edit their own profile, but never grant themselves coordinator/doctor approval and
-    // never change their own uid/role. A team member can't attach themselves to a PI: `doctorUid`
-    // only ever changes by being cleared, and naming a different PI puts them back to pending.
+    // Owner can edit their own profile, but never grant themselves approval and never change their
+    // own uid/role. A team member can't attach themselves to a PI: they may ask more PIs
+    // (`requestedDoctorEmails`), but `piUids` / `doctorUid` only ever shrink (leaving a team) —
+    // adding a PI takes that PI's approval. They may withdraw a PI's old rejection to ask again.
+    // (A verified PI may change their own hospital; the portal records it in the audit trail.)
     function isSelfProfileUpdate(uid, data) {
+      let before = resource.data;
+      let pisAfter = data.get('piUids', []);
+      let doctorAfter = data.get('doctorUid', null);
       return request.auth != null && request.auth.uid == uid &&
-        data.uid == uid && data.role == resource.data.role &&
-        (data.get('status', '') != 'approved' || resource.data.get('status', '') == 'approved') &&
-        (data.get('doctorUid', null) == resource.data.get('doctorUid', null) || data.get('doctorUid', null) == null) &&
-        (data.get('requestedDoctorEmail', '') == resource.data.get('requestedDoctorEmail', '') ||
-         (data.status == 'pending' && data.get('doctorUid', null) == null)) &&
-        (!data.diff(resource.data).affectedKeys().hasAny(['authorizedByUid', 'authorizedByName', 'authorizedByRole', 'authorizedAt', 'piTitle', 'importedFrom', 'mergedEmails', 'mergedFromUids'])) &&
-        // A verified PI can't move themselves to another hospital — their hospital decides which
-        // PIs they may authorize. Only an admin can change it.
-        (resource.data.role != 'doctor' || resource.data.status != 'approved' ||
-         data.get('facility', '') == resource.data.get('facility', ''));
+        data.uid == uid && data.role == before.role &&
+        (data.get('status', '') != 'approved' || before.get('status', '') == 'approved') &&
+        before.get('piUids', []).toSet().hasAll(pisAfter) &&
+        before.get('rejectedPiUids', []).toSet().hasAll(data.get('rejectedPiUids', [])) &&
+        (doctorAfter == before.get('doctorUid', null) || doctorAfter == null || doctorAfter in pisAfter) &&
+        // A coordinator with no approving PI left can't stay approved.
+        (before.role != 'coordinator' || data.get('status', '') != 'approved' || pisAfter.size() > 0 || doctorAfter != null) &&
+        (!data.diff(before).affectedKeys().hasAny(['authorizedByUid', 'authorizedByName', 'authorizedByRole', 'authorizedAt', 'piTitle', 'importedFrom', 'mergedEmails', 'mergedFromUids']));
     }
 
     function isDoctor() {
@@ -347,16 +423,33 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'approved';
     }
 
-    // A PI may only flip status/doctorUid on a coordinator profile that named their email —
-    // and can only ever set doctorUid to *their own* uid (approved) or null (rejected), never an
-    // arbitrary value, so the profile's doctor-link can't be forged to point elsewhere.
+    // A PI approves, rejects or revokes a coordinator (or a Trial Team Doctor) who named them.
+    // They only ever add or remove *their own* uid in `piUids` / `rejectedPiUids` — other PIs'
+    // approvals are untouched — plus fold an older single `doctorUid` link into `piUids`.
+    // `doctorUid` (the first PI) and `status` must follow from the resulting `piUids`: approved
+    // while any PI approves them, otherwise pending/rejected.
     function isDoctorApproval(data) {
-      return isApprovedDoctor() &&
-        resource.data.role == 'coordinator' &&
-        resource.data.requestedDoctorEmail == request.auth.token.email &&
-        data.diff(resource.data).affectedKeys().hasOnly(['status', 'doctorUid']) &&
-        ((data.status == 'approved' && data.doctorUid == request.auth.uid) ||
-         (data.status == 'rejected' && data.doctorUid == null));
+      let before = resource.data;
+      let legacy = before.get('doctorUid', null);
+      let pisAfter = data.get('piUids', []);
+      let isTrialDoctor = before.role == 'doctor' && before.get('piTitle', '') == 'trialDoctor';
+      return isApprovedDoctor() && request.auth.uid != before.uid &&
+        (before.role == 'coordinator' || isTrialDoctor) &&
+        namedMe(before) &&
+        data.diff(before).affectedKeys().hasOnly(['status', 'doctorUid', 'piUids', 'rejectedPiUids',
+          'authorizedByUid', 'authorizedByName', 'authorizedByRole', 'authorizedAt']) &&
+        pisAfter.toSet().difference(before.get('piUids', []).toSet()).hasOnly([request.auth.uid, legacy]) &&
+        before.get('piUids', []).toSet().difference(pisAfter.toSet()).hasOnly([request.auth.uid]) &&
+        changedOnlyByMe(data.get('rejectedPiUids', []), before.get('rejectedPiUids', [])) &&
+        (isTrialDoctor || data.get('doctorUid', null) ==
+          (pisAfter.size() == 0 ? null : (legacy in pisAfter ? legacy : pisAfter[0]))) &&
+        (pisAfter.size() > 0 ? data.status == 'approved' : data.status in ['pending', 'rejected'] ||
+          // a Trial Team Doctor verified by admin stays verified when a PI unlinks them
+          (isTrialDoctor && data.status == before.status)) &&
+        // a Trial Team Doctor approved through a PI is recorded as authorized by that PI
+        (!data.diff(before).affectedKeys().hasAny(['authorizedByUid', 'authorizedByName', 'authorizedByRole', 'authorizedAt']) ||
+         (isTrialDoctor && data.authorizedByUid == request.auth.uid && data.authorizedByRole == 'pi' &&
+          data.authorizedAt == request.time));
     }
 
     // An approved trial coordinator (works under a PI).

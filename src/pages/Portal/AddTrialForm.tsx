@@ -2,8 +2,9 @@ import type { User } from 'firebase/auth';
 import { useState } from 'react';
 import { CANCERS, groupOf } from '../../data/cancerTaxonomy';
 import { CITIES, matchCity } from '../../data/cities';
+import { teamPiUidOf } from '../../services/addedSites';
 import { generateSubmittedTrialId, submitTrial } from '../../services/trialSubmissions';
-import type { LineOfTherapy, UserProfile } from '../../types';
+import type { CancerCategory, LineOfTherapy, UserProfile } from '../../types';
 import { HospitalInput } from '../../components/HospitalInput';
 import './Portal.css';
 
@@ -21,6 +22,21 @@ const METASTATIC_OPTIONS: Array<{ value: 'mentioned' | 'early-stage' | 'unspecif
   { value: 'early-stage', label: 'Early-stage' },
   { value: 'mentioned', label: 'Advanced / metastatic' },
 ];
+const CATEGORY_OPTIONS: Array<{ value: CancerCategory; label: string; first: string }> = [
+  { value: 'solid', label: 'Solid-organ', first: 'Lung cancer' },
+  { value: 'blood', label: 'Blood / Haematology', first: 'Leukaemia' },
+  { value: 'pediatric', label: 'Pediatric', first: 'Pediatric cancer' },
+];
+
+/** CTRI/2024/01/012345 or NCT01234567 — the formats the public registries use. */
+function normalizeRegistryNumber(v: string): { value: string; ok: boolean; url?: string } {
+  const t = v.trim().toUpperCase().replace(/\s+/g, '');
+  if (!t) return { value: '', ok: true };
+  if (/^NCT\d{8}$/.test(t)) return { value: t, ok: true, url: `https://clinicaltrials.gov/study/${t}` };
+  if (/^CTRI\/\d{4}\/\d{2,3}\/\d{4,7}$/.test(t)) return { value: t, ok: true };
+  return { value: v.trim(), ok: false };
+}
+
 const LINE_OPTIONS: Array<{ value: LineOfTherapy; label: string }> = [
   { value: 'unspecified', label: 'Unspecified' },
   { value: 'neoadjuvant', label: 'Neoadjuvant' },
@@ -30,10 +46,24 @@ const LINE_OPTIONS: Array<{ value: LineOfTherapy; label: string }> = [
   { value: 'third-line-plus', label: '3rd line+' },
 ];
 
-export function AddTrialForm({ user, profile, onSubmitted }: { user: User; profile: UserProfile; onSubmitted?: () => void }) {
+export function AddTrialForm({
+  user,
+  profile,
+  teamPis = [],
+  onSubmitted,
+}: {
+  user: User;
+  profile: UserProfile;
+  /** Coordinators under several PIs choose which PI's trial this is. */
+  teamPis?: UserProfile[];
+  onSubmitted?: () => void;
+}) {
   const [briefTitle, setBriefTitle] = useState('');
-  const [cancerCategory, setCancerCategory] = useState<'solid' | 'blood' | 'pediatric'>('solid');
-  const [cancerType, setCancerType] = useState('Lung cancer');
+  const [registryNumber, setRegistryNumber] = useState('');
+  // A trial can recruit across categories (e.g. paediatric + haematology + solid tumours).
+  const [categories, setCategories] = useState<CancerCategory[]>(['solid']);
+  const [cancerTypes, setCancerTypes] = useState<string[]>(['Lung cancer']);
+  const [teamPiChoice, setTeamPiChoice] = useState(teamPis[0]?.uid ?? '');
   const [conditions, setConditions] = useState('');
   const [overallStatus, setOverallStatus] = useState('RECRUITING');
   const [phases, setPhases] = useState<string[]>([]);
@@ -54,28 +84,33 @@ export function AddTrialForm({ user, profile, onSubmitted }: { user: User; profi
   const [err, setErr] = useState('');
   const [done, setDone] = useState(false);
 
-  function handleCategoryChange(cat: 'solid' | 'blood' | 'pediatric') {
-    setCancerCategory(cat);
-    if (cat === 'solid') {
-      if (groupOf(cancerType) !== 'solid') setCancerType('Lung cancer');
-    } else if (cat === 'blood') {
-      if (groupOf(cancerType) !== 'blood') setCancerType('Leukaemia');
-    } else if (cat === 'pediatric') {
-      if (groupOf(cancerType) !== 'pediatric') setCancerType('Pediatric cancer');
+  function toggleCategory(cat: CancerCategory) {
+    if (categories.includes(cat)) {
+      if (categories.length === 1) return; // at least one
+      const next = categories.filter((c) => c !== cat);
+      setCategories(next);
+      // Drop cancer types that only belonged to the removed category.
+      const keep = cancerTypes.filter((t) => t === 'Other cancer' || next.includes(groupOf(t)));
+      setCancerTypes(keep.length ? keep : [CATEGORY_OPTIONS.find((o) => o.value === next[0])!.first]);
+    } else {
+      setCategories([...categories, cat]);
+      const first = CATEGORY_OPTIONS.find((o) => o.value === cat)!.first;
+      if (!cancerTypes.some((t) => groupOf(t) === cat)) setCancerTypes([...cancerTypes, first]);
     }
   }
 
-  const filteredCancers = CANCERS.filter((c) => groupOf(c) === cancerCategory || c === 'Other cancer');
+  const filteredCancers = CANCERS.filter((c) => categories.includes(groupOf(c)) || c === 'Other cancer');
+  const reg = normalizeRegistryNumber(registryNumber);
 
   function togglePhase(p: string) {
     setPhases((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]));
   }
 
-  const canSubmit = briefTitle.trim() && facility.trim() && city.trim() && !busy;
+  const canSubmit = briefTitle.trim() && facility.trim() && city.trim() && cancerTypes.length > 0 && reg.ok && !busy;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    const resolvedDoctorUid = profile.doctorUid || (profile.role === 'doctor' ? user.uid : null);
+    const resolvedDoctorUid = profile.role === 'doctor' ? user.uid : teamPiUidOf(profile, teamPiChoice) ?? null;
     if (!canSubmit || !resolvedDoctorUid) return;
     setBusy(true);
     setErr('');
@@ -91,8 +126,12 @@ export function AddTrialForm({ user, profile, onSubmitted }: { user: User; profi
           .split(',')
           .map((c) => c.trim())
           .filter(Boolean),
-        cancerType,
-        cancerCategory,
+        cancerType: cancerTypes[0],
+        cancerCategory: categories.includes(groupOf(cancerTypes[0])) ? groupOf(cancerTypes[0]) : categories[0],
+        ...(cancerTypes.length > 1 ? { cancerTypes } : {}),
+        ...(categories.length > 1 ? { cancerCategories: categories } : {}),
+        ...(reg.value ? { registryNumber: reg.value } : {}),
+        ...(reg.url ? { registryUrl: reg.url } : {}),
         overallStatus,
         phases,
         facility: facility.trim(),
@@ -119,8 +158,9 @@ export function AddTrialForm({ user, profile, onSubmitted }: { user: User; profi
       });
       setDone(true);
       setBriefTitle('');
-      setCancerCategory('solid');
-      setCancerType('Lung cancer');
+      setRegistryNumber('');
+      setCategories(['solid']);
+      setCancerTypes(['Lung cancer']);
       setConditions('');
       setEligibilityCriteria('');
       setBriefSummary('');
@@ -154,39 +194,92 @@ export function AddTrialForm({ user, profile, onSubmitted }: { user: User; profi
             <input id="title" value={briefTitle} onChange={(e) => setBriefTitle(e.target.value)} required />
           </div>
           <div className="span2">
-            <label>Cancer category <span className="req">*</span></label>
+            <label htmlFor="registryNumber">CTRI / NCT number</label>
+            <input
+              id="registryNumber"
+              value={registryNumber}
+              onChange={(e) => setRegistryNumber(e.target.value)}
+              placeholder="e.g. CTRI/2024/03/064512 or NCT05123456 — leave blank if not registered yet"
+            />
+            {!reg.ok ? (
+              <div className="login-err">
+                That doesn’t look like a CTRI number (CTRI/YYYY/MM/NNNNNN) or an NCT number (NCT + 8 digits).
+              </div>
+            ) : (
+              <span className="field-hint">
+                Already on ClinicalTrials.gov or CTRI? It may already be listed — search for it under Hospital Clinical Trials
+                and claim it instead of adding it twice.
+              </span>
+            )}
+          </div>
+          {profile.role === 'coordinator' && teamPis.length > 1 && (
+            <div className="span2">
+              <label htmlFor="teamPi">Principal Investigator <span className="req">*</span></label>
+              <select id="teamPi" value={teamPiChoice} onChange={(e) => setTeamPiChoice(e.target.value)}>
+                {teamPis.map((p) => (
+                  <option key={p.uid} value={p.uid}>
+                    {p.name}
+                    {p.facility ? ` — ${p.facility}` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="span2">
+            <label>
+              Cancer category <span className="req">*</span> <span className="sup">(choose all that apply)</span>
+            </label>
             <div className="roletoggle">
-              <button
-                type="button"
-                className={cancerCategory === 'solid' ? 'on' : ''}
-                onClick={() => handleCategoryChange('solid')}
-              >
-                Solid-organ
-              </button>
-              <button
-                type="button"
-                className={cancerCategory === 'blood' ? 'on' : ''}
-                onClick={() => handleCategoryChange('blood')}
-              >
-                Blood / Haematology
-              </button>
-              <button
-                type="button"
-                className={cancerCategory === 'pediatric' ? 'on' : ''}
-                onClick={() => handleCategoryChange('pediatric')}
-              >
-                Pediatric
-              </button>
+              {CATEGORY_OPTIONS.map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  aria-pressed={categories.includes(o.value)}
+                  className={categories.includes(o.value) ? 'on' : ''}
+                  onClick={() => toggleCategory(o.value)}
+                >
+                  {categories.includes(o.value) ? '✓ ' : ''}
+                  {o.label}
+                </button>
+              ))}
             </div>
           </div>
-          <div>
-            <label htmlFor="cancerType">Cancer type <span className="req">*</span></label>
-            <select id="cancerType" value={cancerType} onChange={(e) => setCancerType(e.target.value)}>
-              {filteredCancers.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
+          <div className="span2">
+            <label htmlFor="cancerType">
+              Cancer type(s) <span className="req">*</span>
+            </label>
+            {cancerTypes.length > 0 && (
+              <div className="pi-chips" style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+                {cancerTypes.map((t) => (
+                  <span className="pi-chip" key={t}>
+                    <b>{t}</b>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${t}`}
+                      onClick={() => setCancerTypes(cancerTypes.filter((x) => x !== t))}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <select
+              id="cancerType"
+              value=""
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v && !cancerTypes.includes(v)) setCancerTypes([...cancerTypes, v]);
+              }}
+            >
+              <option value="">{cancerTypes.length ? 'Add another cancer type…' : 'Choose a cancer type…'}</option>
+              {filteredCancers
+                .filter((c) => !cancerTypes.includes(c))
+                .map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
             </select>
           </div>
           <div>

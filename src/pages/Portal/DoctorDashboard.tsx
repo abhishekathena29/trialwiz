@@ -1,5 +1,6 @@
 import { signOut, type User } from 'firebase/auth';
-import { useEffect, useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { CANCERS } from '../../data/cancerTaxonomy';
 import { auth } from '../../firebase';
 import { useClosedTrials } from '../../hooks/useClosedTrials';
@@ -7,14 +8,18 @@ import { useTrialCatalogue } from '../../hooks/useTrialCatalogue';
 import { ChangePasswordModal } from '../../components/ChangePasswordModal';
 import { EditAccountModal } from '../../components/EditAccountModal';
 import { MergeRequestModal } from './MergeRequestModal';
-import { addSiteToTrial, removeAddedSite, subscribeAddedSites, teamPiUidOf, updateAddedSite } from '../../services/addedSites';
+import { ManagePisModal } from './ManagePisModal';
+import { useTeamPis } from '../../hooks/useTeamPis';
+import { addSiteToTrial, removeAddedSite, subscribeAddedSites, updateAddedSite } from '../../services/addedSites';
 import { reopenTrial } from '../../services/closedTrials';
 import { subscribeHospitalPis } from '../../services/piAuthorization';
 import { subscribeTeamForPi, subscribeUserContact } from '../../services/profiles';
 import { decideTeamMember, subscribePiTeamApprovals } from '../../services/teamApprovals';
-import { claimMatchesSite, subscribeAllClaims, subscribeMyPrivateContacts } from '../../services/trialClaims';
+import { claimMatchesSite, subscribeAllClaims, subscribeMyPrivateContacts, takeOverClaim } from '../../services/trialClaims';
+import { memberStateFor, requestedPiNames, teamPiUidsOf } from '../../utils/team';
 import {
   ROLE_LABEL,
+  accountLabel,
   type AddedSite,
   type ClaimPrivateContact,
   type SubmittedTrial,
@@ -51,7 +56,7 @@ function RequestRow({
     <div className="reqrow">
       <div className="reqinfo">
         <b>
-          {coordinator.name} <span className="pill">{ROLE_LABEL[coordinator.role] ?? coordinator.role}</span>
+          {coordinator.name} <span className="pill">{accountLabel(coordinator)}</span>
         </b>
         <span>
           {coordinator.email} · {coordinator.facility}, {coordinator.city}
@@ -166,10 +171,14 @@ interface DashboardProps {
 }
 
 export function DoctorDashboard({ user, profile, readOnly = false, headerRight }: DashboardProps) {
-  /** A Principal Investigator (role 'doctor') — not a trial team doctor. */
+  /** A Principal Investigator or Trial Team Doctor (role 'doctor'). */
   const isDoctor = profile.role === 'doctor';
-  /** The PI whose team this user is on (themselves, if a PI). */
-  const myTeamPiUid = teamPiUidOf(profile);
+  /** The PIs whose team this user is on — themselves if a PI, every PI that approved them if a
+   * coordinator (a coordinator can work for several consultants). */
+  const myTeamPis = useMemo(() => new Set(teamPiUidsOf(profile)), [profile]);
+  /** Profiles of the PIs a coordinator works under. */
+  const myPis = useTeamPis(profile);
+  const [managePisOpen, setManagePisOpen] = useState(false);
   const { rows: allTrials, loading: trialsLoading } = useTrialCatalogue();
   const [claims, setClaims] = useState<TrialClaim[]>([]);
   const [coordinators, setCoordinators] = useState<UserProfile[]>([]);
@@ -242,19 +251,20 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
   // Coordinators and trial team doctors who named this PI.
   useEffect(() => {
     if (isDoctor) {
-      return subscribeTeamForPi(profile.email, setCoordinators);
+      return subscribeTeamForPi({ uid: user.uid, email: profile.email }, setCoordinators);
     }
-  }, [isDoctor, profile.email]);
+  }, [isDoctor, user.uid, profile.email]);
 
   useEffect(() => {
     return subscribeAllClaims(setClaims);
   }, []);
 
-  const pendingCoordinators = coordinators.filter((c) => c.status === 'pending');
-  // Approved on this PI's team — matched on doctorUid too, so a member who later named another PI
-  // isn't still counted here.
-  const approvedCoordinators = coordinators.filter((c) => c.status === 'approved' && c.doctorUid === user.uid);
-  const rejectedCoordinators = coordinators.filter((c) => c.status === 'rejected');
+  // Split by *this* PI's decision — a coordinator approved by another consultant is still pending here.
+  const { pendingCoordinators, approvedCoordinators, rejectedCoordinators } = useMemo(() => {
+    const me = { uid: user.uid, email: profile.email };
+    const by = (state: string) => coordinators.filter((c) => memberStateFor(c, me) === state);
+    return { pendingCoordinators: by('pending'), approvedCoordinators: by('approved'), rejectedCoordinators: by('rejected') };
+  }, [coordinators, user.uid, profile.email]);
 
   // Every study with all of its sites — the claim modal lets the PI pick any of them.
   const groupsById = useMemo(() => new Map(groupByNctId(allTrials).map((g) => [g.nctId, g])), [allTrials]);
@@ -281,25 +291,27 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
     const memberUids = new Set(approvedCoordinators.map((c) => c.uid));
     return (c: TrialClaim) =>
       c.claimedByUid !== user.uid &&
-      Boolean(myTeamPiUid) &&
-      (c.teamPiUid === myTeamPiUid || c.claimedByUid === myTeamPiUid || memberUids.has(c.claimedByUid));
-  }, [approvedCoordinators, myTeamPiUid, user.uid]);
+      ((Boolean(c.teamPiUid) && myTeamPis.has(c.teamPiUid!)) || myTeamPis.has(c.claimedByUid) || memberUids.has(c.claimedByUid));
+  }, [approvedCoordinators, myTeamPis, user.uid]);
 
   function teamLabelFor(c: TrialClaim): string | undefined {
     if (!isTeamClaim(c)) return undefined;
-    if (c.claimedByUid === myTeamPiUid) return 'Your Principal Investigator';
+    if (myTeamPis.has(c.claimedByUid)) return 'Your Principal Investigator';
     return 'Your trial team';
   }
 
-  /** The PI whose trials "My Trials" shows: this user, or — for a coordinator — the PI they work under. */
-  const teamPi = useMemo(
+  /** The PIs whose trials "My Trials" shows: this user, or — for a coordinator — every PI they work
+   * under (falls back to the PI named at sign-up while their profiles load). */
+  const teamPiList = useMemo(
     () =>
       isDoctor
-        ? { name: profile.name, email: profile.email, otherEmails: profile.mergedEmails }
-        : { name: profile.requestedDoctorName, email: profile.requestedDoctorEmail },
-    [isDoctor, profile.name, profile.email, profile.mergedEmails, profile.requestedDoctorName, profile.requestedDoctorEmail],
+        ? [{ name: profile.name, email: profile.email, otherEmails: profile.mergedEmails }]
+        : myPis.length
+          ? myPis.map((p) => ({ name: p.name, email: p.email, otherEmails: p.mergedEmails }))
+          : [{ name: profile.requestedDoctorName, email: profile.requestedDoctorEmail }],
+    [isDoctor, profile.name, profile.email, profile.mergedEmails, profile.requestedDoctorName, profile.requestedDoctorEmail, myPis],
   );
-  const teamPiLabel = isDoctor ? 'you' : teamPi.name || 'your Principal Investigator';
+  const teamPiLabel = isDoctor ? 'you' : teamPiList.map((p) => p.name).filter(Boolean).join(' & ') || 'your Principal Investigator';
 
   // "My Trials": every live trial site that is the team's — listed under the PI in the registry
   // (site contact name or email), claimed by the team, or submitted by the team.
@@ -307,14 +319,18 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
     const why = new Map<string, Set<string>>();
     const rows = allTrials.filter((r) => {
       const reasons: string[] = [];
-      const m = siteMatchesInvestigator(r, teamPi);
-      if (m) reasons.push(m === 'email' ? 'Registry contact email is ' + (isDoctor ? 'yours' : `${teamPiLabel}'s`) : `Registry lists ${isDoctor ? 'you' : teamPiLabel} as site investigator`);
+      for (const pi of teamPiList) {
+        const m = siteMatchesInvestigator(r, pi);
+        if (!m) continue;
+        const who = isDoctor ? 'you' : pi.name || 'your PI';
+        reasons.push(m === 'email' ? `Registry contact email is ${isDoctor ? 'yours' : `${who}'s`}` : `Registry lists ${who} as site investigator`);
+      }
       const claim = claims.find((c) => claimMatchesSite(c, r.nctId, r));
       if (claim && (claim.claimedByUid === user.uid || isTeamClaim(claim))) reasons.push('Claimed by your team');
       const sub = r as Partial<SubmittedTrial>;
       if (
         r.nctId.startsWith('TW-') &&
-        (sub.submittedBy === user.uid || (myTeamPiUid && (sub.teamPiUid === myTeamPiUid || sub.doctorUid === myTeamPiUid || sub.submittedBy === myTeamPiUid)))
+        (sub.submittedBy === user.uid || [sub.teamPiUid, sub.doctorUid, sub.submittedBy].some((x) => x && myTeamPis.has(x)))
       )
         reasons.push('Submitted by your team');
       if (!reasons.length) return false;
@@ -324,7 +340,7 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
       return true;
     });
     return { trials: groupByNctId(rows), why };
-  }, [allTrials, teamPi, teamPiLabel, isDoctor, claims, user.uid, isTeamClaim, myTeamPiUid]);
+  }, [allTrials, teamPiList, isDoctor, claims, user.uid, isTeamClaim, myTeamPis]);
 
   // Site rows at the hospital typed in the filter. Every distinctive word must match the site (or
   // its acronym), so "AIIMS" no longer pulls in Tata Memorial etc. — see hospitalMatcher.
@@ -386,19 +402,45 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
       (c) =>
         c.closedByUid === user.uid ||
         myClaimIds.has(c.claimId) ||
+        (Boolean(c.teamPiUid) && myTeamPis.has(c.teamPiUid!)) ||
         (myHospital && (c.hospitalName ?? '').trim().toLowerCase() === myHospital),
     );
-  }, [closedTrials, claims, user.uid, profile.facility]);
+  }, [closedTrials, claims, user.uid, profile.facility, myTeamPis]);
 
-  /** Only a Principal Investigator closes trials: their own claims, their hospital's, or their coordinators'. */
+  /** Who may close a claimed site (firestore.rules mirror this): the claimant, anyone on the
+   * claiming PI's team — the PI and every coordinator under them, so a replacement coordinator can
+   * close a departed colleague's trial — and, for a PI, any claim at their hospital. */
   function canClose(claim: TrialClaim): boolean {
+    if (claim.claimedByUid === user.uid || isTeamClaim(claim)) return true;
     if (!isDoctor) return false;
     const myHospital = (profile.facility ?? '').trim().toLowerCase();
-    return (
-      claim.claimedByUid === user.uid ||
-      (Boolean(myHospital) && (claim.hospitalName ?? '').trim().toLowerCase() === myHospital) ||
-      approvedCoordinators.some((c) => c.uid === claim.claimedByUid)
-    );
+    return Boolean(myHospital) && (claim.hospitalName ?? '').trim().toLowerCase() === myHospital;
+  }
+
+  /** Reopen: whoever closed it, or anyone on that site's team. */
+  function canReopen(c: ClosedTrial): boolean {
+    return c.closedByUid === user.uid || (Boolean(c.teamPiUid) && myTeamPis.has(c.teamPiUid!));
+  }
+
+  async function handleTakeOver(claim: TrialClaim) {
+    if (
+      !window.confirm(
+        `Take over this claim from ${claim.claimedByName}?\n\nYou become its owner and contact for ${claim.nctId} at ${claim.facility}. Use this when they have left or handed the trial over to you. It stays with your Principal Investigator's team.`,
+      )
+    )
+      return;
+    try {
+      await takeOverClaim(claim, {
+        claimedByUid: user.uid,
+        claimedByName: profile.name,
+        claimedByEmail: profile.email,
+        claimedByRole: profile.role === 'doctor' ? 'doctor' : 'coordinator',
+        claimedByTitle: accountLabel(profile),
+      });
+      flash(`You now own the claim on ${claim.nctId} — update its contact details if needed.`);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : 'Could not take over the claim.');
+    }
   }
 
   async function handleReopen(c: ClosedTrial) {
@@ -428,6 +470,15 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
             title="Update this team claim's public contact details"
           >
             ✏️ Edit Team Claim Contact
+          </button>
+        )}
+        {!mine && team && (
+          <button
+            className="btn"
+            onClick={() => handleTakeOver(claim)}
+            title="The person who claimed this has left or handed it to you — make yourself its owner"
+          >
+            👤 Take over claim
           </button>
         )}
         {canClose(claim) && (
@@ -474,11 +525,49 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
     if (full) setClaimTarget({ trial: full, claim });
   }
 
-  async function decide(c: UserProfile, decision: 'approved' | 'rejected') {
+  // "Claim" on the public Trial Finder links here as /portal?claim=<id>: open that trial's claim
+  // form (or its existing claim) once the catalogue has loaded.
+  const [params, setParams] = useSearchParams();
+  const deepLinkDone = useRef(false);
+  useEffect(() => {
+    const wanted = params.get('claim');
+    if (!wanted || readOnly || deepLinkDone.current || trialsLoading) return;
+    deepLinkDone.current = true;
+    const study = groupsById.get(wanted);
+    void Promise.resolve().then(() => {
+      setParams((p) => {
+        const next = new URLSearchParams(p);
+        next.delete('claim');
+        return next;
+      }, { replace: true });
+      if (!study) {
+        flash(`Trial ${wanted} isn't in the active catalogue any more (closed or no longer recruiting).`);
+        return;
+      }
+      setActiveTab('hospital-trials');
+      setSearchQuery(wanted);
+      setHospitalQuery('');
+      const mine = claims.find((c) => c.nctId === wanted && (c.claimedByUid === user.uid || isTeamClaim(c)));
+      if (mine) openExistingClaim(mine);
+      else openNewClaim(study);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot on first load
+  }, [params, trialsLoading, groupsById]);
+
+  async function decide(c: UserProfile, decision: 'approved' | 'rejected' | 'revoked') {
+    if (
+      decision === 'revoked' &&
+      !window.confirm(
+        `Revoke ${c.name}'s access to your trial team?\n\nThey can no longer claim, edit or close your team's trials. Claims they made stay with your team — you and your other coordinators can still manage and close them.`,
+      )
+    )
+      return;
     setBusyUid(c.uid);
     try {
       await decideTeamMember(c, decision, profile);
-      flash(`${c.name} ${decision === 'approved' ? 'approved' : 'rejected'} — recorded in your team approval log.`);
+      flash(
+        `${c.name} ${decision === 'approved' ? 'approved' : decision === 'revoked' ? 'removed from your team' : 'rejected'} — recorded in your team approval log.`,
+      );
     } catch (e) {
       console.error('[TrialWiz] team decision failed:', e);
       window.alert(e instanceof Error ? e.message : 'Failed to save the decision.');
@@ -488,10 +577,11 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
   }
   const handleApprove = (c: UserProfile) => decide(c, 'approved');
   const handleReject = (c: UserProfile) => decide(c, 'rejected');
+  const handleRevoke = (c: UserProfile) => decide(c, 'revoked');
 
   /** Added locations: whoever added it, or anyone on the same PI's team, may change it. */
   function canEditAddedSite(a: AddedSite): boolean {
-    return a.addedByUid === user.uid || (Boolean(myTeamPiUid) && (a.teamPiUid === myTeamPiUid || a.addedByUid === myTeamPiUid));
+    return a.addedByUid === user.uid || (Boolean(a.teamPiUid) && myTeamPis.has(a.teamPiUid!)) || myTeamPis.has(a.addedByUid);
   }
 
   async function handleRemoveAddedSite(a: AddedSite) {
@@ -662,9 +752,10 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
               {profile.city && <span> · {profile.city}</span>}
               {profile.state && <span>, {profile.state}</span>}
             </p>
-            {!isDoctor && profile.requestedDoctorName && (
+            {!isDoctor && (
               <p className="pi-hospital-line">
-                Principal Investigator: <b>{profile.requestedDoctorName}</b>
+                {myPis.length > 1 ? 'Principal Investigators' : 'Principal Investigator'}:{' '}
+                <b>{myPis.length ? myPis.map((p) => p.name).join(', ') : profile.requestedDoctorName || requestedPiNames(profile)}</b>
               </p>
             )}
             {!readOnly && <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
@@ -674,6 +765,16 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
               <button className="btn" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => setPwOpen(true)}>
                 🔑 Change password
               </button>
+              {!isDoctor && (
+                <button
+                  className="btn"
+                  style={{ fontSize: 12, padding: '4px 10px' }}
+                  onClick={() => setManagePisOpen(true)}
+                  title="Work with more than one consultant? Ask each of them to approve you."
+                >
+                  👥 My Principal Investigators
+                </button>
+              )}
               <button
                 className="btn"
                 style={{ fontSize: 12, padding: '4px 10px' }}
@@ -744,7 +845,7 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
             className={`portal-tab ${activeTab === 'my-trials' ? 'active' : ''}`}
             onClick={() => setActiveTab('my-trials')}
           >
-            ⭐ {isDoctor ? 'My Trials' : 'My PI\'s Trials'} ({trialsLoading ? '…' : myTrials.trials.length})
+            ⭐ {isDoctor ? 'My Trials' : myPis.length > 1 ? 'My PIs\' Trials' : 'My PI\'s Trials'} ({trialsLoading ? '…' : myTrials.trials.length})
           </button>
           <button
             className={`portal-tab ${activeTab === 'hospital-trials' ? 'active' : ''}`}
@@ -802,7 +903,7 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
               <h2>{isDoctor ? 'Your trials already on TrialWiz' : `${teamPiLabel}'s trials already on TrialWiz`}</h2>
               <span className="sup">
                 Trials where the registry lists {isDoctor ? 'you' : teamPiLabel} as site investigator
-                {teamPi.name ? ` ("${teamPi.name}")` : ''}, plus trials your team has claimed or submitted. Missing one?
+                {isDoctor && profile.name ? ` ("${profile.name}")` : ''}, plus trials your team has claimed or submitted. Missing one?
                 Find it under Hospital Clinical Trials and claim it.
               </span>
             </div>
@@ -1013,7 +1114,7 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
               <span className="sup">
                 {isDoctor
                   ? 'Trials closed at your center — no longer shown in active lists. Reopen one if it was closed by mistake.'
-                  : 'Trials your Principal Investigator closed at your center. Only a Principal Investigator can close or reopen a trial.'}
+                  : 'Trials closed by you or your trial team — no longer shown in active lists. Anyone on the team can reopen one closed by mistake.'}
               </span>
             </div>
             {myClosedTrials.length === 0 ? (
@@ -1021,9 +1122,8 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
                 <div style={{ fontSize: 32, marginBottom: 8 }}>🗄</div>
                 <b>No closed trials yet.</b>
                 <p className="sup" style={{ margin: '8px auto', maxWidth: 440 }}>
-                  {isDoctor
-                    ? 'When a trial finishes at your site, use "Close trial" on its claim to move it here.'
-                    : 'When your Principal Investigator closes a trial, it will appear here.'}
+                  When a trial finishes at your site, use "Close trial" on its claim to move it here — anyone on the trial
+                  team can, including for trials claimed by a colleague who has since left.
                 </p>
               </div>
             ) : (
@@ -1055,7 +1155,7 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
                         <b>Reason:</b> {c.reason}
                       </div>
                     )}
-                    {c.closedByUid === user.uid && (
+                    {canReopen(c) && (
                       <div className="pi-trial-actions">
                         <button className="btn" onClick={() => handleReopen(c)}>
                           Reopen trial
@@ -1080,7 +1180,7 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
           <div className="tab-section">
             <div className="sechead2" style={{ marginTop: 0 }}>
               <h2>Team Requests</h2>
-              <span className="sup">Trial coordinators and trial team doctors who named your email at sign-up</span>
+              <span className="sup">Trial coordinators and Trial Team Doctors who asked to join your trial team</span>
             </div>
             <div className="card full">
               {pendingCoordinators.length === 0 ? (
@@ -1100,7 +1200,10 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
 
             <div className="sechead2">
               <h2>Your Trial Team</h2>
-              <span className="sup">They can claim trials, add locations and keep your team's claims up to date</span>
+              <span className="sup">
+                They can claim, edit and close your team's trials. Someone left or shouldn't have access any more? Revoke
+                them — the trials they claimed stay with your team.
+              </span>
             </div>
             <div className="card full">
               {approvedCoordinators.length === 0 ? (
@@ -1112,13 +1215,22 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
                   <div className="reqrow" key={c.uid}>
                     <div className="reqinfo">
                       <b>
-                        {c.name} <span className="pill">{ROLE_LABEL[c.role] ?? c.role}</span>
+                        {c.name} <span className="pill">{accountLabel(c)}</span>
                       </b>
                       <span>
-                        {c.email} · {c.facility}, {c.city}
+                        {c.email} · {[c.facility, c.city].filter(Boolean).join(', ')}
                       </span>
                     </div>
                     <span className="pill approved">Approved</span>
+                    <button
+                      className="btn"
+                      style={{ color: 'var(--red)' }}
+                      disabled={busyUid === c.uid}
+                      onClick={() => handleRevoke(c)}
+                      title="Remove their access to your team's trials"
+                    >
+                      Revoke access
+                    </button>
                   </div>
                 ))
               )}
@@ -1127,14 +1239,14 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
             {rejectedCoordinators.length > 0 && (
               <>
                 <div className="sechead2">
-                  <h2>Rejected Requests</h2>
+                  <h2>Rejected / Revoked</h2>
                 </div>
                 <div className="card full">
                   {rejectedCoordinators.map((c) => (
                     <div className="reqrow" key={c.uid}>
                       <div className="reqinfo">
                         <b>
-                          {c.name} <span className="pill">{ROLE_LABEL[c.role] ?? c.role}</span>
+                          {c.name} <span className="pill">{accountLabel(c)}</span>
                         </b>
                         <span>{c.email}</span>
                       </div>
@@ -1176,7 +1288,9 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
                           </td>
                           <td>{ROLE_LABEL[h.memberRole] ?? h.memberRole}</td>
                           <td>
-                            <span className={`pill ${h.decision}`}>{h.decision === 'approved' ? 'Approved' : 'Rejected'}</span>
+                            <span className={`pill ${h.decision === 'revoked' ? 'rejected' : h.decision}`}>
+                              {h.decision === 'approved' ? 'Approved' : h.decision === 'revoked' ? 'Revoked' : 'Rejected'}
+                            </span>
                           </td>
                           <td>
                             {h.decidedByRole === 'admin' ? 'TrialWiz admin' : h.decidedByName}
@@ -1195,7 +1309,7 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
         {/* TAB 4: ADD NEW TRIAL */}
         {activeTab === 'add-trial' && (
           <div className="tab-section">
-            <AddTrialForm user={user} profile={profile} />
+            <AddTrialForm user={user} profile={profile} teamPis={myPis} />
             <MySubmittedTrials uid={user.uid} profile={profile} onFlash={flash} />
           </div>
         )}
@@ -1214,6 +1328,7 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
           savedPhones={savedPhones}
           defaultPhone={myPublicPhone}
           privateContact={claimTarget.claim ? privateByClaim.get(claimTarget.claim.id) : undefined}
+          teamPis={myPis}
           isOpen
           onClose={() => setClaimTarget(null)}
         />
@@ -1281,6 +1396,8 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
       {pwOpen && <ChangePasswordModal user={user} onClose={() => setPwOpen(false)} onChanged={flash} />}
 
       {mergeOpen && <MergeRequestModal profile={profile} onClose={() => setMergeOpen(false)} onSent={flash} />}
+
+      {managePisOpen && <ManagePisModal profile={profile} onClose={() => setManagePisOpen(false)} onSaved={flash} />}
 
       {editProfileOpen && (
         <EditAccountModal account={profile} mode="self" onClose={() => setEditProfileOpen(false)} onSaved={flash} />

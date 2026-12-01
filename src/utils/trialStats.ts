@@ -1,4 +1,4 @@
-import type { TrialSite } from '../types';
+import { cancerTypesOf, type TrialSite } from '../types';
 import { centreKey, isPlaceholderFacility } from './format';
 
 /** Shared "how many trials of X" counters — used by the public Browse views and the admin
@@ -7,7 +7,7 @@ import { centreKey, isPlaceholderFacility } from './format';
 
 export function tallyByCancerType(rows: TrialSite[]): Record<string, number> {
   const seen: Record<string, Set<string>> = {};
-  for (const r of rows) (seen[r.cancerType] ??= new Set()).add(r.nctId);
+  for (const r of rows) for (const t of cancerTypesOf(r)) (seen[t] ??= new Set()).add(r.nctId);
   const out: Record<string, number> = {};
   for (const [k, ids] of Object.entries(seen)) out[k] = ids.size;
   return out;

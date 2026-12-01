@@ -118,6 +118,7 @@ export function AllDoctorsSection({ doctors, phoneOf, onEdit, contactMarks, admi
             <table>
               <thead>
                 <tr>
+                  {onEdit && <th className="sticky-col" />}
                   <th>Contacted</th>
                   <th>Name</th>
                   <th>Type</th>
@@ -128,7 +129,6 @@ export function AllDoctorsSection({ doctors, phoneOf, onEdit, contactMarks, admi
                   <th>Registered</th>
                   <th>Status</th>
                   <th>Authorized by</th>
-                  {onEdit && <th />}
                 </tr>
               </thead>
               <tbody>
@@ -136,6 +136,13 @@ export function AllDoctorsSection({ doctors, phoneOf, onEdit, contactMarks, admi
                   const st = statusOf(d);
                   return (
                     <tr key={d.uid} className={contactMarks.get(d.uid)?.contacted ? 'row-contacted' : undefined}>
+                      {onEdit && (
+                        <td className="sticky-col">
+                          <button className="btn" style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => onEdit(d)}>
+                            Edit
+                          </button>
+                        </td>
+                      )}
                       <td>
                         <ContactedCell uid={d.uid} mark={contactMarks.get(d.uid)} adminEmail={adminEmail} />
                       </td>
@@ -147,18 +154,16 @@ export function AllDoctorsSection({ doctors, phoneOf, onEdit, contactMarks, admi
                       <td>{d.specialization || '—'}</td>
                       <td>
                         <a href={`mailto:${d.email}`}>{d.email}</a>
+                        {(d.mergedEmails ?? []).map((e) => (
+                          <div className="sup" key={e} title="Secondary email — merged in from another account">
+                            also: {e}
+                          </div>
+                        ))}
                       </td>
                       <td>{phoneOf(d.uid)}</td>
                       <td>{formatTimestamp(d.createdAt)}</td>
                       <td>{st.cls ? <span className={`pill ${st.cls}`}>{st.label}</span> : <span className="sup">{st.label}</span>}</td>
                       <td>{authorizedBy(d)}</td>
-                      {onEdit && (
-                        <td style={{ textAlign: 'right' }}>
-                          <button className="btn" style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => onEdit(d)}>
-                            Edit
-                          </button>
-                        </td>
-                      )}
                     </tr>
                   );
                 })}

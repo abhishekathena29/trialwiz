@@ -1,6 +1,8 @@
 import { CITIES } from '../data/cities';
+import { exactHospital } from '../data/hospitals';
 import { REGIONS } from '../data/regions';
 import { words } from './format';
+import { canonicalHospital } from './siteNormalize';
 
 /** Joining words that never carry identity and are skipped when forming an acronym. */
 const STOPWORDS = new Set(['of', 'and', 'the', 'for', 'at', 'in', 'a', '&']);
@@ -51,10 +53,29 @@ export interface HospitalMatcher {
  *   registry cities like "South, Delhi" still count as Delhi.
  * - A site with no facility name never matches.
  *
+ * - When the query is exactly a master-list hospital (a profile's hospital, "TMH", "AIIMS Jodhpur")
+ *   and the site has been normalised onto the master list too, the two must be the same hospital —
+ *   so "All India Institute of Medical Sciences, New Delhi" no longer matches AIIMS Jodhpur sites
+ *   just because the part before the comma is shared. Sites not on the master list fall back to
+ *   the word rules above.
+ *
  * Replaces a substring match that let any shared word ("institute", "medical", "india") pull in
  * unrelated hospitals such as Tata Memorial for an AIIMS search, and matched blank facilities.
  */
 export function hospitalMatcher(query: string): HospitalMatcher {
+  const target = exactHospital(query);
+  const fuzzy = wordMatcher(query);
+  if (!target || fuzzy.empty) return fuzzy;
+  return {
+    empty: false,
+    matches(facility, city, state) {
+      const site = canonicalHospital(facility);
+      return site ? site.name === target.name : fuzzy.matches(facility, city, state);
+    },
+  };
+}
+
+function wordMatcher(query: string): HospitalMatcher {
   const all = words(query);
   // A place word, or a modifier directly in front of one ("New" in "New Delhi") — but not "India"
   // in "All India Institute…", which is part of the name.

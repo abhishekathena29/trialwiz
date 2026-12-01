@@ -10,6 +10,7 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { useState } from 'react';
 import { auth, db } from '../firebase';
 import { friendlyAuthError } from '../utils/authErrors';
+import { clearMustChange, isWeakPassword } from '../utils/passwordPolicy';
 
 const authErrorMessage = (e: unknown) =>
   e instanceof Error ? friendlyAuthError(e.message) : 'Something went wrong — please try again.';
@@ -37,7 +38,8 @@ export function ChangePasswordModal({ user, onClose, onChanged, forced = false }
   const [info, setInfo] = useState('');
 
   const mismatch = confirm.length > 0 && next !== confirm;
-  const canSave = !busy && current.length > 0 && next.length >= 6 && next === confirm && next !== current;
+  const weak = next.length > 0 && isWeakPassword(next, user.email ?? '');
+  const canSave = !busy && current.length > 0 && !weak && next === confirm && next !== current;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -47,7 +49,8 @@ export function ChangePasswordModal({ user, onClose, onChanged, forced = false }
     try {
       await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
       await updatePassword(user, next);
-      if (forced && db) await updateDoc(doc(db, 'users', user.uid), { mustChangePassword: false });
+      if (db) await updateDoc(doc(db, 'users', user.uid), { mustChangePassword: false }).catch(() => {});
+      clearMustChange();
       onChanged?.('Password changed. Use the new password next time you sign in.');
       onClose();
     } catch (e) {
@@ -86,8 +89,8 @@ export function ChangePasswordModal({ user, onClose, onChanged, forced = false }
           </div>
           {forced && (
             <div className="note" style={{ marginTop: 8 }}>
-              Your account was set up with a shared starting password. Choose your own to continue — the starting
-              password stops working after this.
+              You signed in with a shared starting password (such as 123456) or one that is easy to guess. Choose your
+              own to continue — the old password stops working after this.
             </div>
           )}
 
@@ -120,7 +123,7 @@ export function ChangePasswordModal({ user, onClose, onChanged, forced = false }
             </div>
             <div className="form-group">
               <label htmlFor="pw-new">
-                New password (at least 6 characters) <span className="req">*</span>
+                New password (at least 8 characters) <span className="req">*</span>
               </label>
               <input
                 id="pw-new"
@@ -144,6 +147,11 @@ export function ChangePasswordModal({ user, onClose, onChanged, forced = false }
                 onChange={(e) => setConfirm(e.target.value)}
               />
               {mismatch && <div className="login-err">Passwords don't match yet.</div>}
+              {weak && (
+                <div className="login-err">
+                  Too easy to guess — use at least 8 characters, not 123456 / “password” / your email name.
+                </div>
+              )}
               {next.length > 0 && next === current && <div className="login-err">Pick a password different from the current one.</div>}
             </div>
             <label className="checkbox-label" style={{ fontSize: 12.5 }}>

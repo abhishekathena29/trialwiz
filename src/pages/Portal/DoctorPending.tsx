@@ -1,5 +1,8 @@
 import { signOut, type User } from 'firebase/auth';
+import { useState } from 'react';
 import { auth } from '../../firebase';
+import { requestedPiEmails, requestedPiNames } from '../../utils/team';
+import { ManagePisModal } from './ManagePisModal';
 import type { UserProfile } from '../../types';
 import { PortalHeader } from './PortalHeader';
 import { SignUpAgain } from './SignUpAgain';
@@ -7,6 +10,10 @@ import './Portal.css';
 
 export function DoctorPending({ user, profile }: { user: User; profile: UserProfile }) {
   const rejected = profile.status === 'rejected';
+  const trialDoctor = profile.piTitle === 'trialDoctor';
+  const linkedPis = requestedPiEmails(profile).length > 0 ? requestedPiNames(profile) : '';
+  const [manageOpen, setManageOpen] = useState(false);
+  const [msg, setMsg] = useState('');
 
   return (
     <div className="tw-admin">
@@ -29,8 +36,16 @@ export function DoctorPending({ user, profile }: { user: User; profile: UserProf
           <p>
             {rejected
               ? `Your Principal Investigator account for ${profile.facility || 'your hospital'} could not be approved at this time. Please contact the TrialWiz administration team for assistance.`
-              : `Welcome Dr. ${profile.name}! Your Principal Investigator account for ${profile.facility ? `"${profile.facility}"` : 'your hospital'} is awaiting verification — by TrialWiz admin, or by a verified Principal Investigator at your hospital.`}
+              : `Welcome Dr. ${profile.name}! Your ${trialDoctor ? 'Trial Team Doctor' : 'Principal Investigator'} account for ${profile.facility ? `"${profile.facility}"` : 'your hospital'} is awaiting verification — by ${linkedPis ? `${linkedPis}, ` : ''}a verified Principal Investigator at your hospital, or TrialWiz admin.`}
           </p>
+          {trialDoctor && (
+            <div style={{ margin: '0 0 14px' }}>
+              {msg && <div className="login-ok">{msg}</div>}
+              <button className="btn" type="button" onClick={() => setManageOpen(true)}>
+                👥 {linkedPis ? 'Change the PIs you work with' : 'Name the PI(s) you work with — they can verify you'}
+              </button>
+            </div>
+          )}
 
           <div className="pending-box">
             <div className="pending-item">
@@ -66,6 +81,7 @@ export function DoctorPending({ user, profile }: { user: User; profile: UserProf
           {rejected && <SignUpAgain email={profile.email} />}
         </div>
       </div>
+      {manageOpen && <ManagePisModal profile={profile} onClose={() => setManageOpen(false)} onSaved={setMsg} />}
     </div>
   );
 }
