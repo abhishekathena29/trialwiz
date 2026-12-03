@@ -1,6 +1,6 @@
 import { createUserWithEmailAndPassword, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
-import { flagMustChange, isWeakPassword } from '../../utils/passwordPolicy';
+import { doc, getDoc } from 'firebase/firestore';
+import { flagWeakPassword, isWeakPassword } from '../../utils/passwordPolicy';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { logUsage } from '../../analytics/usageLog';
@@ -326,16 +326,9 @@ export function LoginPage() {
         const dest = await destinationFor(signedIn);
         // Backfills a basic profile only for public accounts that predate profile records.
         await recordSignIn(signedIn, dest === '/' ? 'user' : dest === '/admin' ? 'admin' : undefined);
-        // Signed in with the shared starting password (123456) or another guessable one: they must
-        // pick their own before using the portal or admin. Works even if the account's flag was
-        // never set or was cleared.
-        if (isWeakPassword(password, email) && dest !== '/') {
-          flagMustChange(signedIn.uid);
-          if (db) await updateDoc(doc(db, USERS_COLLECTION, signedIn.uid), { mustChangePassword: true }).catch(() => {});
-        } else if (db) {
-          // A strong password (e.g. set through a reset-email link) satisfies a pending "must change".
-          await updateDoc(doc(db, USERS_COLLECTION, signedIn.uid), { mustChangePassword: false }).catch(() => {});
-        }
+        // Signed in with the shared starting password (123456) or another guessable one: the
+        // portal / admin shows a dismissible reminder to change it. Never forced.
+        if (isWeakPassword(password, email)) flagWeakPassword(signedIn.uid);
         logUsage('signin', 'email');
         navigate(dest, { replace: true });
         return;

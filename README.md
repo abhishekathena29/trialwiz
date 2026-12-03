@@ -212,9 +212,10 @@ firestore.rules               public logging, admin-only reads, portal profiles/
 
 ### Passwords and analytics
 
-- Signing in to the portal or admin with `123456` or another easily guessed password forces the
-  account to choose its own password first (`src/utils/passwordPolicy.ts`), whether or not
-  `mustChangePassword` was set by `scripts/set-initial-password.ts`.
+- Changing a password is optional and always available: "🔑 Change password" in the portal header,
+  in Edit my profile, and in the admin header. Signing in with `123456` or another easily guessed
+  password (or an account flagged `mustChangePassword` by `scripts/set-initial-password.ts`) shows
+  a dismissible reminder — nothing is blocked (`src/utils/passwordPolicy.ts`).
 - A browser an admin has signed in on is excluded from demand / usage analytics
   (`src/analytics/exclude.ts`), so admin test searches don't count. Searches logged before this
   release can't be told apart.

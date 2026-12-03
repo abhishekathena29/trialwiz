@@ -23,12 +23,14 @@ interface Props {
   onMerge?: () => void;
   /** Admin: make this account a Trial Coordinator under one or more PIs. */
   onChangeRole?: () => void;
+  /** Own profile: open the change-password dialog. */
+  onChangePassword?: () => void;
 }
 
 
 
 /** Edit an account's name, hospital, location, specialization and phone numbers. */
-export function EditAccountModal({ account, mode, admin, onClose, onSaved, onDelete, onMerge, onChangeRole }: Props) {
+export function EditAccountModal({ account, mode, admin, onClose, onSaved, onDelete, onMerge, onChangeRole, onChangePassword }: Props) {
   const [name, setName] = useState(account.name ?? '');
   const [facility, setFacility] = useState(account.facility ?? '');
   const [city, setCity] = useState(account.city ?? '');
@@ -261,6 +263,17 @@ export function EditAccountModal({ account, mode, admin, onClose, onSaved, onDel
           </div>
 
           {mode === 'admin' && <div className="note" style={{ marginTop: 12 }}>Changes are recorded in the audit trail.</div>}
+
+          {mode === 'self' && onChangePassword && (
+            <div className="note" style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span style={{ flex: 1, minWidth: 200 }}>
+                <b>Password.</b> Still using the starting password you were given (such as 123456)? Choose your own.
+              </span>
+              <button type="button" className="btn" onClick={onChangePassword} disabled={busy}>
+                🔑 Change password
+              </button>
+            </div>
+          )}
 
           {mode === 'admin' && (
             <div className="note" style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

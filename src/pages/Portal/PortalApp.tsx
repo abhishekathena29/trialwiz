@@ -1,6 +1,5 @@
 import { signOut } from 'firebase/auth';
 import { Navigate, useSearchParams } from 'react-router-dom';
-import { ChangePasswordModal } from '../../components/ChangePasswordModal';
 import { auth, firebaseConfigured } from '../../firebase';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import { useUserProfile } from '../../hooks/useUserProfile';
@@ -10,7 +9,6 @@ import { DoctorDashboard } from './DoctorDashboard';
 import './Portal.css';
 import { PortalHeader } from './PortalHeader';
 import { ViewAsApp } from './ViewAsApp';
-import { mustChangeThisSession } from '../../utils/passwordPolicy';
 
 function SetupNotice() {
   return (
@@ -75,15 +73,6 @@ export function PortalApp() {
   // Admin "View as" — /portal?viewAs=<uid>, opened from the admin's Edit account window.
   if (viewAs) return <ViewAsApp admin={user} uid={viewAs} />;
   if (profileLoading) return <Loading />;
-  // Signed in with a shared starting password: choose their own before anything else.
-  if (profile?.mustChangePassword || mustChangeThisSession(user.uid)) {
-    return (
-      <div className="tw-admin">
-        <PortalHeader />
-        <ChangePasswordModal user={user} forced onClose={() => {}} />
-      </div>
-    );
-  }
   // Public Trial Finder and admin accounts also have a users/ profile, but aren't providers.
   if (!profile || profile.role === 'user' || profile.role === 'admin') return <NotRegistered email={user.email} />;
 

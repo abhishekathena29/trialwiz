@@ -10,7 +10,7 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { useState } from 'react';
 import { auth, db } from '../firebase';
 import { friendlyAuthError } from '../utils/authErrors';
-import { clearMustChange, isWeakPassword } from '../utils/passwordPolicy';
+import { clearWeakPassword, isWeakPassword } from '../utils/passwordPolicy';
 
 const authErrorMessage = (e: unknown) =>
   e instanceof Error ? friendlyAuthError(e.message) : 'Something went wrong — please try again.';
@@ -39,7 +39,7 @@ export function ChangePasswordModal({ user, onClose, onChanged, forced = false }
 
   const mismatch = confirm.length > 0 && next !== confirm;
   const weak = next.length > 0 && isWeakPassword(next, user.email ?? '');
-  const canSave = !busy && current.length > 0 && !weak && next === confirm && next !== current;
+  const canSave = !busy && current.length > 0 && next.length >= 6 && next === confirm && next !== current;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -50,7 +50,7 @@ export function ChangePasswordModal({ user, onClose, onChanged, forced = false }
       await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
       await updatePassword(user, next);
       if (db) await updateDoc(doc(db, 'users', user.uid), { mustChangePassword: false }).catch(() => {});
-      clearMustChange();
+      clearWeakPassword();
       onChanged?.('Password changed. Use the new password next time you sign in.');
       onClose();
     } catch (e) {
@@ -123,7 +123,7 @@ export function ChangePasswordModal({ user, onClose, onChanged, forced = false }
             </div>
             <div className="form-group">
               <label htmlFor="pw-new">
-                New password (at least 8 characters) <span className="req">*</span>
+                New password (at least 6 characters) <span className="req">*</span>
               </label>
               <input
                 id="pw-new"
@@ -148,8 +148,9 @@ export function ChangePasswordModal({ user, onClose, onChanged, forced = false }
               />
               {mismatch && <div className="login-err">Passwords don't match yet.</div>}
               {weak && (
-                <div className="login-err">
-                  Too easy to guess — use at least 8 characters, not 123456 / “password” / your email name.
+                <div className="note" style={{ marginTop: 6 }}>
+                  This is easy to guess — we suggest 8+ characters, not 123456, “password” or your email name. You can
+                  still use it.
                 </div>
               )}
               {next.length > 0 && next === current && <div className="login-err">Pick a password different from the current one.</div>}

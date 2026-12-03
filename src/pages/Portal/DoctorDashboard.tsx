@@ -6,6 +6,7 @@ import { auth } from '../../firebase';
 import { useClosedTrials } from '../../hooks/useClosedTrials';
 import { useTrialCatalogue } from '../../hooks/useTrialCatalogue';
 import { ChangePasswordModal } from '../../components/ChangePasswordModal';
+import { weakPasswordThisSession } from '../../utils/passwordPolicy';
 import { EditAccountModal } from '../../components/EditAccountModal';
 import { MergeRequestModal } from './MergeRequestModal';
 import { ManagePisModal } from './ManagePisModal';
@@ -197,6 +198,7 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
   const [siteEdit, setSiteEdit] = useState<SiteEdit | null>(null);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
+  const [pwReminderDismissed, setPwReminderDismissed] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [flashMsg, setFlashMsg] = useState<string | null>(null);
   const [addedSites, setAddedSites] = useState<AddedSite[]>([]);
@@ -807,6 +809,21 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
           </div>
         </div>
 
+        {!readOnly && !pwReminderDismissed && (profile.mustChangePassword || weakPasswordThisSession(user.uid)) && (
+          <div className="note" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ flex: 1, minWidth: 220 }}>
+              🔑 <b>You’re using a shared starting password</b> (such as 123456). We recommend choosing your own — you can do
+              it any time from <i>Edit my profile</i>.
+            </span>
+            <button className="btn primary" onClick={() => setPwOpen(true)}>
+              Change password
+            </button>
+            <button className="btn" onClick={() => setPwReminderDismissed(true)}>
+              Not now
+            </button>
+          </div>
+        )}
+
         {flashMsg && (
           <div className="note" style={{ background: '#e3f7e9', color: '#16794b', borderColor: '#a3e6b7' }}>
             ✓ {flashMsg}
@@ -1393,14 +1410,32 @@ export function DoctorDashboard({ user, profile, readOnly = false, headerRight }
         />
       )}
 
-      {pwOpen && <ChangePasswordModal user={user} onClose={() => setPwOpen(false)} onChanged={flash} />}
+      {pwOpen && (
+        <ChangePasswordModal
+          user={user}
+          onClose={() => setPwOpen(false)}
+          onChanged={(m) => {
+            setPwReminderDismissed(true);
+            flash(m);
+          }}
+        />
+      )}
 
       {mergeOpen && <MergeRequestModal profile={profile} onClose={() => setMergeOpen(false)} onSent={flash} />}
 
       {managePisOpen && <ManagePisModal profile={profile} onClose={() => setManagePisOpen(false)} onSaved={flash} />}
 
       {editProfileOpen && (
-        <EditAccountModal account={profile} mode="self" onClose={() => setEditProfileOpen(false)} onSaved={flash} />
+        <EditAccountModal
+          account={profile}
+          mode="self"
+          onClose={() => setEditProfileOpen(false)}
+          onSaved={flash}
+          onChangePassword={() => {
+            setEditProfileOpen(false);
+            setPwOpen(true);
+          }}
+        />
       )}
     </div>
   );

@@ -12,6 +12,7 @@ import {
   type UsageRecord,
 } from '../../analytics/aggregate';
 import { ChangePasswordModal } from '../../components/ChangePasswordModal';
+import { weakPasswordThisSession } from '../../utils/passwordPolicy';
 import { EditAccountModal } from '../../components/EditAccountModal';
 import { auth } from '../../firebase';
 import { useTrialCatalogue } from '../../hooks/useTrialCatalogue';
@@ -251,6 +252,7 @@ export function AdminDashboard({ user }: { user: User }) {
   const [teamLog, setTeamLog] = useState<TeamApproval[]>([]);
   const [pendingSearch, setPendingSearch] = useState('');
   const [pwOpen, setPwOpen] = useState(false);
+  const [pwReminderDismissed, setPwReminderDismissed] = useState(false);
   const [adminClose, setAdminClose] = useState<{ id: string; target: CloseTarget } | null>(null);
   const [trialEdit, setTrialEdit] = useState<EditTarget | null>(null);
   const [mergeDialog, setMergeDialog] = useState<{ keep?: UserProfile; dup?: UserProfile; requestId?: string } | null>(null);
@@ -696,6 +698,20 @@ export function AdminDashboard({ user }: { user: User }) {
       />
 
       <div className="wrap admin-wide">
+        {!pwReminderDismissed && weakPasswordThisSession(user.uid) && (
+          <div className="note" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ flex: 1, minWidth: 220 }}>
+              🔑 <b>This admin login uses an easy-to-guess password.</b> We recommend changing it — especially if it has been
+              shared.
+            </span>
+            <button className="btn primary" onClick={() => setPwOpen(true)}>
+              Change password
+            </button>
+            <button className="btn" onClick={() => setPwReminderDismissed(true)}>
+              Not now
+            </button>
+          </div>
+        )}
         {error && (
           <div className="note" style={{ borderStyle: 'solid', background: 'var(--red-w)', color: 'var(--red)' }}>
             {error}
