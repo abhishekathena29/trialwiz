@@ -15,7 +15,10 @@ export interface AdminContactMark {
 
 const COLLECTION = 'adminContacts';
 
-export function subscribeAdminContacts(onChange: (marks: Map<string, AdminContactMark>) => void): () => void {
+export function subscribeAdminContacts(
+  onChange: (marks: Map<string, AdminContactMark>) => void,
+  onError?: (message: string) => void,
+): () => void {
   if (!db) {
     onChange(new Map());
     return () => {};
@@ -26,6 +29,11 @@ export function subscribeAdminContacts(onChange: (marks: Map<string, AdminContac
     (err) => {
       console.warn('[TrialWiz] admin contacts subscription failed:', err);
       onChange(new Map());
+      onError?.(
+        err.code === 'permission-denied'
+          ? 'The “Contacted” ticks can’t load: the live Firestore rules don’t allow them yet. Deploy the rules (firebase deploy --only firestore:rules).'
+          : `The “Contacted” ticks couldn’t load: ${err.message}`,
+      );
     },
   );
 }

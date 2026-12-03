@@ -273,7 +273,7 @@ export function AdminDashboard({ user }: { user: User }) {
     setTimeout(() => peopleTabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
   }
   const [contactMarks, setContactMarks] = useState<Map<string, AdminContactMark>>(new Map());
-  useEffect(() => subscribeAdminContacts(setContactMarks), []);
+  useEffect(() => subscribeAdminContacts(setContactMarks, setError), []);
   const contactedCell = (uid: string) => <ContactedCell uid={uid} mark={contactMarks.get(uid)} adminEmail={user.email ?? ''} />;
   const rowCls = (uid: string) => (contactMarks.get(uid)?.contacted ? 'row-contacted' : undefined);
   const closedTrials = useClosedTrials();
