@@ -2,6 +2,7 @@ import { collection, doc, onSnapshot, orderBy, query, serverTimestamp, setDoc, w
 import { db } from '../firebase';
 import { accountLabel, type TeamApproval, type UserProfile } from '../types';
 import { decisionPatch } from '../utils/team';
+import { notifyApproval } from './approvalEmail';
 import { writeAudit } from './audit';
 
 export const TEAM_APPROVALS_COLLECTION = 'teamApprovals';
@@ -79,6 +80,7 @@ export async function decideTeamMember(
   batch.update(doc(firestore, USERS, member.uid), patch);
   batch.set(logRef, record(logRef.id, member, decision, pi, { uid: pi.uid, name: pi.name, email: pi.email, role: 'pi' }));
   await batch.commit();
+  if (decision === 'approved') notifyApproval('team', logRef.id);
   await writeAudit(
     { uid: pi.uid, email: pi.email, name: pi.name },
     'team_member_decided',
@@ -87,11 +89,13 @@ export async function decideTeamMember(
   ).catch((e) => console.warn('[TrialWiz] audit write failed (team decision):', e));
 }
 
-/** Log entry for a coordinator an admin created already-approved under a PI. */
-export async function recordAdminCreatedTeamMember(member: UserProfile, pi: UserProfile, admin: TeamDecider): Promise<void> {
+/** Log entry for a coordinator an admin created already-approved under a PI. `notify` emails them
+ * (once per account: callers with several supervising PIs pass it for the first only). */
+export async function recordAdminCreatedTeamMember(member: UserProfile, pi: UserProfile, admin: TeamDecider, notify = true): Promise<void> {
   const firestore = requireDb();
   const ref = doc(collection(firestore, TEAM_APPROVALS_COLLECTION));
   await setDoc(ref, record(ref.id, member, 'approved', pi, admin));
+  if (notify) notifyApproval('team', ref.id);
 }
 
 function subscribe(q: ReturnType<typeof query>, onChange: (rows: TeamApproval[]) => void): () => void {

@@ -29,3 +29,6 @@ data/registry-preview.json
 
 # Generated account credentials / reports (scripts/create-pi-accounts.ts) — never commit
 private/
+
+# Trial upload spreadsheets (contain investigators' personal contact details) — never commit
+TrialWiz upload list*.xlsx

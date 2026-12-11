@@ -186,6 +186,8 @@ export interface UserProfile {
    * count as this person's in "My Trials". */
   mergedEmails?: string[];
   mergedFromUids?: string[];
+  /** The privacy policy agreed to at sign-up (absent on admin-created / imported accounts). */
+  privacyConsent?: { version: string; policy: 'individual' | 'provider'; audience: string; acceptedAt: unknown };
 }
 
 /** A request to merge two accounts that belong to the same person, at `mergeRequests/{id}`.

@@ -501,7 +501,7 @@ export function PublicSearch() {
       <footer className="disc">
         <b>An information directory of publicly registered clinical trials.</b> It does not determine eligibility or
         give medical advice, and is not a substitute for the treating doctor. Only the trial investigator at the
-        site can determine eligibility.
+        site can determine eligibility. <a href="/privacy">Privacy policy</a>
       </footer>
     </div>
     </ViewerContext.Provider>

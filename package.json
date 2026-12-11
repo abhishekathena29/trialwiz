@@ -12,11 +12,13 @@
     "create-admin": "tsx scripts/create-admin.ts",
     "create-pi-accounts": "tsx scripts/create-pi-accounts.ts",
     "purge-deleted-accounts": "tsx scripts/purge-deleted-accounts.ts",
-    "set-initial-password": "tsx scripts/set-initial-password.ts"
+    "set-initial-password": "tsx scripts/set-initial-password.ts",
+    "import:upload-list": "tsx scripts/import-upload-list.ts"
   },
   "dependencies": {
     "firebase": "^12.17.1",
     "firebase-admin": "^14.5.0",
+    "nodemailer": "^10.6.4",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-router-dom": "^7.18.2"
@@ -24,12 +26,14 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.13.3",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.4",
     "eslint": "^10.8.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.3",
+    "exceljs": "^4.4.0",
     "globals": "^17.7.0",
     "tsx": "^4.23.15",
     "typescript": "~6.0.2",

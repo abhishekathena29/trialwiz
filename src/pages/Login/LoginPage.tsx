@@ -18,6 +18,8 @@ import {
   saveUserPhones,
 } from '../../services/profiles';
 import { PiPicker } from '../../components/PiPicker';
+import { PrivacyConsentModal } from '../../components/PrivacyConsentModal';
+import { consentFor, type PrivacyConsent } from '../../content/privacyConsent';
 import { loadVerifiedPis } from '../../services/verifiedPis';
 import type { UserCredential } from 'firebase/auth';
 import type { UserProfile } from '../../types';
@@ -127,6 +129,8 @@ export function LoginPage() {
   const [nameMatches, setNameMatches] = useState<UserProfile[]>([]);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  /** Sign-up: the privacy policy popup, shown after "Create account" and before the account exists. */
+  const [policyOpen, setPolicyOpen] = useState(false);
 
   async function sendReset() {
     setErr('');
@@ -238,9 +242,20 @@ export function LoginPage() {
     password.length >= 6 &&
     (mode === 'signin' || (!passwordsMismatch && confirmPassword.length > 0 && signupFieldsOk));
 
-  async function submit(e: React.FormEvent) {
+  function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!auth || !canSubmit) return;
+    if (mode === 'signup') {
+      // Nothing is created until they agree to the privacy policy for their account type.
+      setErr('');
+      setPolicyOpen(true);
+      return;
+    }
+    void run();
+  }
+
+  async function run(consent?: PrivacyConsent) {
+    if (!auth) return;
     setBusy(true);
     setErr('');
     try {
@@ -286,6 +301,7 @@ export function LoginPage() {
             specialization,
             role === 'trialDoctor' ? 'trialDoctor' : 'pi',
             role === 'trialDoctor' ? pickedPis.map((p) => ({ email: p.email, name: p.name })) : [],
+            consent,
           );
         } else if (isTeam && firstPi) {
           await createCoordinatorProfile(
@@ -297,6 +313,7 @@ export function LoginPage() {
             firstPi.city || city.trim(),
             firstPi.state || state.trim(),
             phones,
+            consent,
           );
         } else {
           await createPublicProfile(
@@ -304,6 +321,7 @@ export function LoginPage() {
             role === 'doctor' ? 'doctor' : 'individual',
             name,
             role === 'doctor' ? specialization : undefined,
+            consent,
           );
           await saveUserPhones(signedIn.uid, phones);
         }
@@ -593,7 +611,26 @@ export function LoginPage() {
             <button className="go" type="submit" disabled={!canSubmit}>
               {busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : 'Log in'}
             </button>
+            {isSignup && (
+              <span className="field-hint" style={{ display: 'block', marginTop: 8, textAlign: 'center' }}>
+                You'll be asked to agree to our{' '}
+                <a href={`/privacy?for=${role}`} target="_blank" rel="noreferrer">
+                  privacy policy
+                </a>{' '}
+                before your account is created.
+              </span>
+            )}
           </form>
+          {policyOpen && (
+            <PrivacyConsentModal
+              audience={role}
+              onCancel={() => setPolicyOpen(false)}
+              onAgree={() => {
+                setPolicyOpen(false);
+                void run(consentFor(role));
+              }}
+            />
+          )}
 
           <p className="login-foot">
             <button

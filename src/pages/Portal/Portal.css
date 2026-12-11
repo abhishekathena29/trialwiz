@@ -925,3 +925,84 @@
   color: var(--muted);
   margin: 2px 0 10px;
 }
+
+/* ==================== PRIVACY POLICY (sign-up consent + /privacy) ==================== */
+.claim-modal.pp-modal {
+  max-width: 680px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pp-scroll {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 52vh;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 4px 16px;
+  background: #fcfbfe;
+}
+.pp {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.pp p {
+  margin: 10px 0;
+}
+.pp ul {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+.pp li {
+  margin: 5px 0;
+}
+.pp-section h3 {
+  font-size: 14px;
+  font-weight: 800;
+  margin: 16px 0 4px;
+}
+.pp-foot {
+  font-size: 12px;
+  color: var(--muted);
+}
+.checkbox-label.pp-agree {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.checkbox-label.pp-agree input {
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  accent-color: var(--brand);
+  flex: none;
+}
+.pp-page {
+  max-width: 760px;
+  margin: 24px auto 48px;
+  padding: 0 16px;
+}
+.pp-page .pp-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 18px;
+}
+.pp-page .pp-tabs button {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pp-page .pp-tabs button.on {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}

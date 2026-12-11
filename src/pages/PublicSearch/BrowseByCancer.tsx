@@ -65,7 +65,7 @@ export function BrowseByCancer({ rows, group, system, onGroupChange, onSystemCha
       </div>
       <div className="grouprow">
         <button className={`gbtn${group === 'solid' ? ' on' : ''}`} onClick={() => onGroupChange('solid')}>
-          Solid-organ <span className="gb">{solidN}</span>
+          Medical Oncology/Solid Organs <span className="gb">{solidN}</span>
         </button>
         <button className={`gbtn${group === 'blood' ? ' on' : ''}`} onClick={() => onGroupChange('blood')}>
           Blood / Haematology <span className="gb">{bloodN}</span>
@@ -116,7 +116,7 @@ export function BrowseByCancer({ rows, group, system, onGroupChange, onSystemCha
       ) : (
         <>
           <div className="sechead">
-            <h2>Solid-organ cancers</h2>
+            <h2>Medical Oncology/Solid Organs</h2>
             <span className="cnt">
               {solidN} trials{system === 'All' ? '' : ` · ${system}`}
             </span>

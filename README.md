@@ -124,6 +124,26 @@ codebase:
 - "Call nearest site" dials on phones; on a computer it just shows the number (with Copy) instead of opening FaceTime.
 - Admins can change a PI into a Trial Coordinator (choosing the supervising PI) or promote a
   coordinator to PI from the Principal Investigator Accounts tab; both are audited.
+- **Uploading a trial list spreadsheet** (`TrialWiz upload list … .xlsx`, sheet "Upload"):
+  `npm run import:upload-list -- "<file>.xlsx"` previews; add `--apply` (with `GOOGLE_APPLICATION_CREDENTIALS`) to
+  write. It is add-only: "ADD NEW TRIAL" rows become published TW- trials (extra rows with the same trial no. become
+  extra locations), "ADD / FIX SITE" rows become added locations on the existing listing. Existing trials are never
+  edited, closed or deleted — "MARK CLOSED" and "SYNC GAP" rows are only reported — and anything already on TrialWiz
+  is skipped, so re-running is safe. Rows whose note says to confirm "before publishing" are held unless
+  `--include-held`. Keep the spreadsheet out of git (it holds investigators' personal contacts).
+- **Privacy policy at sign-up:** "Create account" opens the policy for the chosen account type (short for
+  individuals, detailed for doctors, PIs, Trial Team Doctors and coordinators — `src/content/privacyPolicy.tsx`);
+  the account is only created after they tick "I agree". The agreed version is stored on the profile as
+  `privacyConsent`. Bump `PRIVACY_POLICY_VERSION` when the wording changes. Readable any time at `/privacy`.
+  Set `PRIVACY_CONTACT_EMAIL` to the address people should write to about their data.
+- **Approval emails:** when a provider account is approved — a PI / Trial Team Doctor verified by admin or a
+  verified PI at the same hospital, a coordinator or Trial Team Doctor approved by one of their PIs, or an account
+  admin creates already approved — the approver's browser calls `/api/notify-approval` with the approval record it
+  just wrote; the server checks that record and emails the approved person (once per record) over SMTP — a personal
+  Gmail with an App Password works — with the files in `email-attachments/` attached. A coordinator under several PIs
+  gets one email per PI that approves them. Needs the Vercel env vars `FIREBASE_SERVICE_ACCOUNT`, `SMTP_USER`,
+  `SMTP_PASS`; optional `SMTP_HOST`/`SMTP_PORT` (default Gmail), `EMAIL_FROM`, `EMAIL_REPLY_TO`, `APP_URL`. Sent
+  emails are logged in `approvalEmails/`. See `.env.example` for the full list.
 - Every public search is silently logged as one aggregate, de-identified event (cancer type,
   coarse location label, facets, result count — never a name, phone, email, or device id) to a
   Firestore collection the public app can only **write** to, never read. The admin dashboard

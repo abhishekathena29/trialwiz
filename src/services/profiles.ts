@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { db, firebaseConfig } from '../firebase';
 import { accountLabel, type PiTitle, type PublicUserType, type UserContact, type UserProfile } from '../types';
+import type { PrivacyConsent } from '../content/privacyConsent';
 import { writeAudit, type AuditActor } from './audit';
 import { recordAdminCreatedPi } from './piAuthorization';
 import { recordAdminCreatedTeamMember } from './teamApprovals';
@@ -27,6 +28,11 @@ export const USER_CONTACTS_COLLECTION = 'userContacts';
 function requireDb() {
   if (!db) throw new Error('Firebase is not configured — see README.md.');
   return db;
+}
+
+/** The privacy policy the person agreed to at sign-up, stored on their profile. */
+function consentField(consent?: PrivacyConsent) {
+  return consent ? { privacyConsent: { ...consent, acceptedAt: serverTimestamp() } } : {};
 }
 
 /**
@@ -76,10 +82,12 @@ export async function createPublicProfile(
   userType: PublicUserType,
   name?: string,
   specialization?: string,
+  consent?: PrivacyConsent,
 ): Promise<void> {
   const firestore = requireDb();
   const email = user.email ?? '';
   await setDoc(doc(firestore, USERS_COLLECTION, user.uid), {
+    ...consentField(consent),
     uid: user.uid,
     email,
     name: name?.trim() || user.displayName || email.split('@')[0],
@@ -154,10 +162,12 @@ export async function createDoctorProfile(
   piTitle: PiTitle = 'pi',
   /** Trial Team Doctors: the PIs they work with — each can verify them. */
   pis: PiRef[] = [],
+  consent?: PrivacyConsent,
 ): Promise<void> {
   const firestore = requireDb();
   await saveUserPhones(uid, phones);
   await setDoc(doc(firestore, USERS_COLLECTION, uid), {
+    ...consentField(consent),
     uid,
     email,
     name,
@@ -306,13 +316,13 @@ export async function createAccountByAdmin(params: AdminCreateAccountParams): Pr
       );
     }
     if (isTeam && params.admin) {
-      for (const sup of supervisors) {
+      for (const [i, sup] of supervisors.entries()) {
         await recordAdminCreatedTeamMember(profile as unknown as UserProfile, sup, {
           uid: params.admin.uid,
           email: params.admin.email,
           name: params.admin.name ?? 'TrialWiz admin',
           role: 'admin',
-        }).catch((e) => console.warn('[TrialWiz] team approval log write failed (admin-created member):', e));
+        }, i === 0).catch((e) => console.warn('[TrialWiz] team approval log write failed (admin-created member):', e));
       }
     }
 
@@ -371,11 +381,13 @@ export async function createCoordinatorProfile(
   city: string,
   state: string,
   phones: AccountPhones = {},
+  consent?: PrivacyConsent,
 ): Promise<void> {
   const firestore = requireDb();
   if (!pis.length) throw new Error('Choose at least one Principal Investigator.');
   await saveUserPhones(uid, phones);
   await setDoc(doc(firestore, USERS_COLLECTION, uid), {
+    ...consentField(consent),
     uid,
     email,
     name,
@@ -526,13 +538,13 @@ export async function changePiToCoordinator(
     city: account.city || first.city || '',
     state: account.state || first.state || '',
   });
-  for (const sup of supervisors) {
+  for (const [i, sup] of supervisors.entries()) {
     await recordAdminCreatedTeamMember({ ...account, role: 'coordinator' }, sup, {
       uid: admin.uid,
       email: admin.email,
       name: admin.name ?? 'TrialWiz admin',
       role: 'admin',
-    }).catch((e) => console.warn('[TrialWiz] team approval log write failed (role change):', e));
+    }, i === 0).catch((e) => console.warn('[TrialWiz] team approval log write failed (role change):', e));
   }
   await writeAudit(
     admin,

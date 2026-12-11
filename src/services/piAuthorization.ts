@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { PiAuthorization, UserProfile } from '../types';
+import { notifyApproval } from './approvalEmail';
 import { writeAudit } from './audit';
 
 export const PI_AUTHORIZATIONS_COLLECTION = 'piAuthorizations';
@@ -89,6 +90,7 @@ export async function authorizePi(pi: UserProfile, by: Authorizer): Promise<void
   });
   batch.set(historyRef, historyRecord(historyRef.id, pi, by));
   await batch.commit();
+  notifyApproval('pi', historyRef.id);
   await writeAudit(
     { uid: by.uid, email: by.email, name: by.name },
     'pi_authorized',
@@ -102,6 +104,7 @@ export async function recordAdminCreatedPi(pi: UserProfile, admin: Authorizer): 
   const firestore = requireDb();
   const ref = doc(collection(firestore, PI_AUTHORIZATIONS_COLLECTION));
   await setDoc(ref, historyRecord(ref.id, pi, admin));
+  notifyApproval('pi', ref.id);
 }
 
 function subscribe(

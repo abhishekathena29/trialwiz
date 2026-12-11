@@ -23,7 +23,7 @@ const METASTATIC_OPTIONS: Array<{ value: 'mentioned' | 'early-stage' | 'unspecif
   { value: 'mentioned', label: 'Advanced / metastatic' },
 ];
 const CATEGORY_OPTIONS: Array<{ value: CancerCategory; label: string; first: string }> = [
-  { value: 'solid', label: 'Solid-organ', first: 'Lung cancer' },
+  { value: 'solid', label: 'Medical Oncology/Solid Organs', first: 'Lung cancer' },
   { value: 'blood', label: 'Blood / Haematology', first: 'Leukaemia' },
   { value: 'pediatric', label: 'Pediatric', first: 'Pediatric cancer' },
 ];

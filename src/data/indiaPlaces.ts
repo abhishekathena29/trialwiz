@@ -140,6 +140,7 @@ export const CITY_INFO: Record<string, [string, number, number]> = {
   Deoghar: ['Jharkhand', 24.48, 86.69],
   Guwahati: ['Assam', 26.14, 91.74],
   Silchar: ['Assam', 24.83, 92.78],
+  Tezpur: ['Assam', 26.63, 92.8],
   Shillong: ['Meghalaya', 25.58, 91.89],
   Agartala: ['Tripura', 23.83, 91.29],
   Gangtok: ['Sikkim', 27.33, 88.61],
